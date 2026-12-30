@@ -1,6 +1,6 @@
 # 依赖与许可证
 
-本仓库源码以 MIT 提供，用户自有的预测核心来自 [Show Me the Money](https://github.com/7panni/show-me-the-money)，保留 Copyright (c) 2026 7panni。
+本仓库自有代码采用 MITNC-1.1，复用的预测核心保留 MIT，该核心来自此前按 MIT 发布的 [Show Me the Money](https://github.com/7panni/show-me-the-money)，保留 Copyright (c) 2026 7panni。
 
 | 组件 | 版本 | 许可证与方式 |
 | --- | --- | --- |

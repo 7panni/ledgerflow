@@ -32,7 +32,7 @@ private fun percent(value:Long,total:Long)=if(value>=0&&total>0)String.format(Lo
     var period by rememberSaveable{mutableStateOf(StatisticsPeriod.MONTH)}
     var offset by rememberSaveable{mutableIntStateOf(0)}
     var mode by rememberSaveable{mutableStateOf(EntryKind.EXPENSE)}
-    var drill by remember{mutableStateOf<StatisticsRow?>(null)}
+    var drill by remember(state){mutableStateOf<StatisticsRow?>(null)}
     val window=StatisticsData.window(LocalClock.today(),state.settings.monthStartDay,period,offset)
     val selected=remember(state,window.range){StatisticsData.entries(state,window.range)}
     val summary=runCatching{LedgerEngine.periodSummary(state,window.range)}
@@ -84,9 +84,10 @@ private fun percent(value:Long,total:Long)=if(value>=0&&total>0)String.format(Lo
                 HorizontalDivider(color=Line,thickness=.5.dp)
             }}
         }
-        item{Text("退款冲减支出；转账、债务本金和余额调整不计入收支。",fontSize=10.sp,color=Muted)}
+        item{Text((if(state.settings.refundOnReceipt)"退款按到账日冲减支出。" else "退款按原支出日冲减支出。")+"转账、债务本金和余额调整不计入收支。",fontSize=10.sp,color=Muted)}
     }
     drill?.let{row->AlertDialog(onDismissRequest={drill=null},title={Text(row.category+if(row.subcategory.isNotBlank())" / ${row.subcategory}"else "")},text={Column(Modifier.heightIn(max=440.dp).verticalScroll(rememberScrollState())){
+        if (row.crossPeriodCredit > 0) Text("本期到账的跨期退款冲减 ${cashMoney(row.crossPeriodCredit)}",fontSize=12.sp,color=Muted)
         row.entries.sortedWith(compareByDescending<Entry>{it.epochDay}.thenByDescending{it.minuteOfDay}.thenByDescending{it.second}).forEach{e->
             key(e.id){EntryActionRow(e.id,entryCanDelete(e),{drill=null;onEntry(e)},{drill=null;onDelete(e)},
                 onRefund=if(e.kind==EntryKind.EXPENSE)({onRefund(e)})else null){rowModifier->Column(rowModifier.fillMaxWidth().padding(vertical=10.dp)){

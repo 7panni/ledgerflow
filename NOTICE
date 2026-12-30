@@ -1,6 +1,6 @@
 钱去哪了 / LedgerFlow
 Copyright (c) 2026 7panni
-Project source: MIT License; see LICENSE.
+Original code excluding the reused core: MITNC-1.1; see LICENSE.
 
 Cashflow forecast code reused from https://github.com/7panni/show-me-the-money
 Copyright (c) 2026 7panni, MIT; the original notice is retained in

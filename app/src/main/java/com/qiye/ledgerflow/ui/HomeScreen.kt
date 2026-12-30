@@ -25,13 +25,13 @@ private data class HomeActual(val source:LedgerState,val range:LongRange,val sum
     var offset by rememberSaveable(state.settings.monthStartDay){mutableIntStateOf(0)}
     val month=initial.plusMonths(offset);val range=LedgerCalendar.period(month.year,month.month,state.settings.monthStartDay)
     val actual by produceState<HomeActual?>(null,state,range){
-        val result=withContext(Dispatchers.Default){LedgerFlowTiming.measure("home_actual",state.entries.size.toLong()){HomeActual(state,range,runCatching{LedgerEngine.periodSummary(state,range)},state.entries.filter{it.epochDay in range}.sortedWith(compareByDescending<Entry>{it.epochDay}.thenByDescending{it.minuteOfDay}.thenByDescending{it.second}.thenByDescending{it.sequence}))}}
+        val result=withContext(Dispatchers.Default){LedgerFlowTiming.measure("home_actual",state.entries.size.toLong()){HomeActual(state,range,runCatching{LedgerEngine.periodSummary(state,range)},state.netEntries(range).sortedWith(compareByDescending<Entry>{it.epochDay}.thenByDescending{it.minuteOfDay}.thenByDescending{it.second}.thenByDescending{it.sequence}))}}
         ensureActive();value=result;LedgerFlowTiming.mark("home_actual_ready")
     }
     val current=actual?.takeIf{it.source===state&&it.range==range}
     val summary=current?.summary
     val entries=current?.entries
-    IntegratedCashflowHome(state,padding,vm,onCorrection,onPlans,header={
+    IntegratedCashflowHome(state,padding,vm,onCorrection,onPlans,actualReady=current!=null,header={
         Column(verticalArrangement=Arrangement.spacedBy(7.dp)){
             PageSectionHeader("本期收支（人民币）") {Row(verticalAlignment=Alignment.CenterVertically){TextButton({offset--},enabled=month.year>1900){Text("‹")};Text("${month.year}年${month.month}月",fontSize=10.sp,color=Muted);TextButton({offset++},enabled=month.year<2199){Text("›")}}}
             Column(Modifier.fillMaxWidth().background(Panel).border(1.dp,Line).padding(12.dp)){
@@ -50,7 +50,7 @@ private data class HomeActual(val source:LedgerState,val range:LongRange,val sum
     })
 }
 @Composable private fun PeriodMetric(label:String,value:Long)=Column{Text(label,color=Muted,fontSize=9.sp);Text(cashMoney(value),fontWeight=FontWeight.Bold,fontSize=12.sp)}
-fun Entry.toBill(state:LedgerState)=CashflowBill(id,epochDay,(if(kind.isOrdinary())"" else kind.label()+" · ")+category+(if(subcategory.isBlank())"" else " / $subcategory"),state.accountName(accountId)+(if(kind==EntryKind.TRANSFER)" → ${state.accountName(targetAccountId)}" else ""),if(kind.isOutflow())-amountMinor else amountMinor,kind==EntryKind.TRANSFER,listOfNotNull(LocalClock.timeText(minuteOfDay,second),billNote(state).takeIf{it.isNotBlank()},tags.takeIf{it.isNotBlank()},if(!affectsBalance||fundsDetached||sequence<=state.fundingBoundary)"历史已隔离 · 不改余额" else null,if(planId!=null)"已确认计划" else null).joinToString(" · "),currencyCode)
+fun Entry.toBill(state:LedgerState)=CashflowBill(id,epochDay,(if(kind.isOrdinary())"" else kind.label()+" · ")+category+(if(subcategory.isBlank())"" else " / $subcategory"),state.accountName(accountId)+(if(kind==EntryKind.TRANSFER)" → ${state.accountName(targetAccountId)}" else ""),if(kind.isOutflow())-amountMinor else amountMinor,kind==EntryKind.TRANSFER,listOfNotNull(LocalClock.timeText(minuteOfDay,second),if(id in state.refundsByExpense) (if(amountMinor==0L)"已全退" else "退款后") else null,billNote(state).takeIf{it.isNotBlank()},tags.takeIf{it.isNotBlank()},if(!affectsBalance||fundsDetached||sequence<=state.fundingBoundary)"历史已隔离 · 不改余额" else null,if(planId!=null)"已确认计划" else null).joinToString(" · "),currencyCode)
 
 internal fun Entry.billNote(state: LedgerState): String {
     val planTitle = planId?.let { id -> state.plans.firstOrNull { it.id == id }?.title }

@@ -52,7 +52,7 @@ object LedgerEngine {
         }
         val linked = state.entries.filter { it.planId != null }.map { it.planId to (it.occurrenceEpochDay ?: state.plans.first { p -> p.id == it.planId }.dueEpochDay) }
         require(linked.toSet().size == linked.size) { "同一计划期次有重复实际记录" }
-        state.entries.filter { it.refundOfId != null }.groupBy { it.refundOfId }.forEach { (id, refunds) ->
+        state.refundsByExpense.forEach { (id, refunds) ->
             require(refunds.fold(0L) { s, e -> Money.add(s, e.amountMinor) } <= state.entries.first { it.id == id }.amountMinor) { "累计退款/报销超过原支出金额" }
         }
         state.plans.forEach {
@@ -122,7 +122,7 @@ object LedgerEngine {
         }
         val seq = old?.sequence ?: state.nextSequence
         val currency = draft.accountId?.let { key -> state.accounts.firstOrNull { it.id == key }?.currencyCode?.takeUnless { it == "CRYPTO" } } ?: draft.currencyCode
-        val assignedBudget = draft.budgetId ?: old?.budgetId ?: draft.refundOfId?.let { id -> state.entries.firstOrNull { it.id == id }?.budgetId } ?: state.budgets.filter { it.isActive && BudgetRules.cycle(it,draft.epochDay) != null }.singleOrNull()?.id
+        val assignedBudget = draft.budgetId ?: old?.budgetId ?: draft.refundOfId?.let { id -> state.entries.firstOrNull { it.id == id }?.budgetId } ?: state.budgets.filter { it.isActive && BudgetRules.cycle(state,it,draft.epochDay) != null }.singleOrNull()?.id
         val entry = Entry(old?.id ?: "entry-$seq", seq, draft.kind, draft.amountMinor, draft.epochDay, draft.minuteOfDay,
             draft.category.trim(), draft.accountId, draft.targetAccountId, draft.note.trim(), old?.planId, if (old == null) draft.affectsBalance else old.affectsBalance,
             draft.second, draft.categoryId, draft.subcategory.trim(), draft.tags.trim(), currency, draft.excludeFromBudget,
@@ -184,7 +184,7 @@ object LedgerEngine {
         return validate(state.copy(entries = state.entries.filterNot { it.planId == id }))
     }
     fun periodSummary(state: LedgerState, range: LongRange): PeriodSummary {
-        val selected = state.entries.filter { it.epochDay in range && !it.excludeFromStatistics && it.currencyCode == "CNY" }
+        val selected = state.statisticsEntries(range)
         fun sum(kind: EntryKind) = selected.filter { it.kind == kind }.fold(0L) { s, e -> Money.add(s, e.amountMinor) }
         return PeriodSummary(sum(EntryKind.INCOME), Money.add(sum(EntryKind.EXPENSE), -sum(EntryKind.REFUND)))
     }

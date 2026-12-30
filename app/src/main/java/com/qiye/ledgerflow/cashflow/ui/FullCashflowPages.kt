@@ -16,6 +16,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -44,6 +46,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.qiye.ledgerflow.cashflow.CashFlowCalculator
 import com.qiye.ledgerflow.cashflow.CashFlowDay
+import com.qiye.ledgerflow.cashflow.homeEvents
 import com.qiye.ledgerflow.cashflow.initialPlanPostingCursor
 import com.qiye.ledgerflow.cashflow.data.*
 import kotlinx.coroutines.delay
@@ -154,6 +157,7 @@ private enum class Tab(val title: String, val icon: String) {
     onCorrection: () -> Unit,
     header: @Composable () -> Unit,
     actual: @Composable () -> Unit,
+    listState: LazyListState,
     forecastStatus:String?=null,
 ) {
     val s = state.summary
@@ -168,7 +172,7 @@ private enum class Tab(val title: String, val icon: String) {
     val assets=assetResult?.getOrNull()
     val monthEnd = s.days.firstOrNull { it.date == LocalDate.now().withDayOfMonth(LocalDate.now().lengthOfMonth()) }?.balanceCents
         ?: s.endBalanceCents
-    LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding=PaddingValues(start=14.dp,end=14.dp,bottom=14.dp), verticalArrangement=Arrangement.spacedBy(10.dp)) {
+    LazyColumn(Modifier.fillMaxSize().padding(pad), state=listState, contentPadding=PaddingValues(start=14.dp,end=14.dp,bottom=14.dp), verticalArrangement=Arrangement.spacedBy(10.dp)) {
         item {
             Card(
                 modifier=Modifier.fillMaxWidth().heightIn(min=116.dp),
@@ -190,11 +194,11 @@ private enum class Tab(val title: String, val icon: String) {
         }
         item { header() }
         item { PageSectionHeader("人民币现金流走势") { PeriodSelector(state.horizonDays,vm::setHorizon) } }
-        item { Text("预测基点 ${money(s.currentBalanceCents)}"+if(assets!=null&&assets.cnyMinor!=s.currentBalanceCents)"；显示的人民币账户合计 ${money(assets.cnyMinor)}。沿用现有现金流基点。"else " · 仅人民币现金流",fontSize=10.sp,color=Muted) }
+        if(state.isReady) item { Text("当前人民币现金 ${money(s.currentBalanceCents)} · 按首页可见人民币账户合计预测",fontSize=10.sp,color=Muted) }
         if(state.isReady){
         item {
             Card(Modifier.fillMaxWidth().border(1.dp,Line),shape=RoundedCornerShape(0.dp),colors=CardDefaults.cardColors(containerColor=Panel)) { Column(Modifier.padding(horizontal=7.dp,vertical=7.dp)) {
-                ForecastChart(s.days, Modifier.fillMaxWidth().height(212.dp))
+                ForecastChart(s.currentBalanceCents, s.days, Modifier.fillMaxWidth().height(212.dp))
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                     Text("点按曲线查看当天明细",color=Muted,fontSize=9.sp)
                     Text("期末预计 ${money(s.endBalanceCents)}",color=Muted,fontSize=9.sp)
@@ -213,6 +217,7 @@ private enum class Tab(val title: String, val icon: String) {
         }
         item { ShortageCard(
             s.firstShortageDate,
+            s.currentBalanceCents,
             s.days.firstOrNull{it.date==s.firstShortageDate}?.balanceCents,
             state.settings.showFinanceTips,
             state.settings.financeTipChangesDaily,
@@ -220,18 +225,25 @@ private enum class Tab(val title: String, val icon: String) {
         item { PageSectionHeader("接下来会发生什么") {
             Text("查看全部计划 ›",Modifier.clickable(onClick=openPlans),color=Muted,fontSize=9.sp)
         } }
-        val upcoming = s.days.filter { it.date<=LocalDate.now().plusDays(6) }.flatMap { d -> d.events.filterNot { it.kind == "预算" }.map { d to it } }.take(20)
-        if (upcoming.isEmpty()) item { EmptyCard("暂无未来款项，请到“计划”添加固定收支。") }
-        else item { UpcomingEventsCard(upcoming) }
+        val (overdue, upcoming) = s.days.homeEvents(LocalDate.now())
+        if (upcoming.isEmpty()) item { EmptyCard("未来七天暂无待确认款项。") }
+        else item { UpcomingEventsCard(upcoming.take(20)) }
+        if (overdue.isNotEmpty()) {
+            item { PageSectionHeader("逾期待确认（${overdue.size}）") {
+                Text("查看全部计划 ›",Modifier.clickable(onClick=openPlans),color=Muted,fontSize=9.sp)
+            } }
+            item { UpcomingEventsCard(overdue.take(20)) }
+        }
         }else item { Text(forecastStatus?:"正在更新预测…",Modifier.fillMaxWidth().padding(vertical=14.dp),fontSize=12.sp,color=Muted) }
         item { actual() }
     }
     valuationCurrency?.let{AssetValuationDialog(state.settings,{valuationCurrency=null},vm,currency=it)}
 }
 
-@Composable private fun UpcomingEventsCard(upcoming:List<Pair<CashFlowDay,com.qiye.ledgerflow.cashflow.ForecastEvent>>) {
+@Composable private fun UpcomingEventsCard(upcoming:List<com.qiye.ledgerflow.cashflow.ForecastEvent>) {
     Column(Modifier.fillMaxWidth().background(Panel).border(1.dp,Line)) {
-        upcoming.forEachIndexed { index,(day,event) ->
+        upcoming.forEachIndexed { index,event ->
+            val date = requireNotNull(event.dueDate)
             Row(
                 Modifier.fillMaxWidth().heightIn(min=66.dp).padding(end=14.dp),
                 verticalAlignment=Alignment.CenterVertically,
@@ -252,9 +264,9 @@ private enum class Tab(val title: String, val icon: String) {
                         Modifier.align(Alignment.CenterStart).padding(start=34.dp),
                         verticalAlignment=Alignment.Bottom,
                     ) {
-                        Text(day.date.dayOfMonth.toString(),fontSize=18.sp,fontWeight=FontWeight.Bold)
+                        Text(date.dayOfMonth.toString(),fontSize=18.sp,fontWeight=FontWeight.Bold)
                         Spacer(Modifier.width(3.dp))
-                        Text("${day.date.monthValue}月",color=Muted,fontSize=9.sp,modifier=Modifier.padding(bottom=3.dp))
+                        Text("${date.monthValue}月",color=Muted,fontSize=9.sp,modifier=Modifier.padding(bottom=3.dp))
                     }
                 }
                 Row(Modifier.weight(1f),verticalAlignment=Alignment.CenterVertically) {
@@ -321,7 +333,7 @@ private val shortageMessages = listOf(
     "留住现金，也是在留住选择。",
 )
 
-@Composable private fun ShortageCard(date:LocalDate?,balanceOnDate:Long?,showTip:Boolean,changesDaily:Boolean) {
+@Composable private fun ShortageCard(date:LocalDate?,current:Long,balanceOnDate:Long?,showTip:Boolean,changesDaily:Boolean) {
     val message=remember(date,changesDaily){date?.let{
         val seed=if(changesDaily)LocalDate.now().toEpochDay() else it.toEpochDay()
         shortageMessages[(seed.absoluteValue%shortageMessages.size).toInt()]
@@ -332,7 +344,7 @@ private val shortageMessages = listOf(
         colors=CardDefaults.cardColors(containerColor=if(date==null)SoftGreen else Color(0xFF91483E)),
     ) { Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=16.dp),verticalArrangement=Arrangement.spacedBy(7.dp)) {
         if(date==null) {
-            Text("未来现金保持为正",fontWeight=FontWeight.Bold,fontSize=16.sp,color=Green)
+            Text("预测期内现金未出现负值",fontWeight=FontWeight.Bold,fontSize=16.sp,color=Green)
             if(showTip) Text(
                 "今天的从容，来自你为明天留出的余地。",
                 fontWeight=FontWeight.SemiBold,
@@ -342,8 +354,8 @@ private val shortageMessages = listOf(
             )
         }
         else {
-            Text("${monthDay(date)} 起现金预计为负",fontWeight=FontWeight.Bold,fontSize=16.sp,color=Color.White)
-            balanceOnDate?.let{Text("预计缺口 ${money(it.absoluteValue)}",color=Color(0xFFF0D1CB),fontSize=10.sp)}
+            Text(if(current<0)"当前现金已为负" else "${monthDay(date)} 现金预计为负",fontWeight=FontWeight.Bold,fontSize=16.sp,color=Color.White)
+            (if(current<0) current else balanceOnDate)?.let{Text((if(current<0)"当前缺口 " else "预计缺口 ") + money(it.absoluteValue),color=Color(0xFFF0D1CB),fontSize=10.sp)}
             if(showTip&&message!=null) Text(
                 message,
                 fontWeight=FontWeight.SemiBold,
@@ -356,7 +368,11 @@ private val shortageMessages = listOf(
     }}
 }
 
-@Composable private fun ForecastChart(days: List<CashFlowDay>, modifier: Modifier) {
+@Composable private fun ForecastChart(current: Long, forecast: List<CashFlowDay>, modifier: Modifier) {
+    val days = remember(current, forecast) {
+        if (forecast.isEmpty()) emptyList()
+        else listOf(CashFlowDay(forecast.first().date, current, 0L, emptyMap(), emptyList())) + forecast
+    }
     val values = days.map { it.balanceCents.toFloat() }
     var selectedIndex by remember(days) { mutableStateOf<Int?>(null) }
     val rawMin=values.minOrNull()?:0f;val rawMax=values.maxOrNull()?:0f
@@ -383,7 +399,7 @@ private val shortageMessages = listOf(
                             selectedIndex = (
                                 position.x / size.width * days.lastIndex.coerceAtLeast(1)
                             ).roundToInt().coerceIn(0, days.lastIndex)
-                            showDay=true
+                            showDay=selectedIndex!=0
                         }
                     }
                 }
@@ -433,12 +449,12 @@ private val shortageMessages = listOf(
             Row(Modifier.fillMaxWidth()) {
                 Spacer(Modifier.width(47.dp))
                 listOf(0,days.lastIndex/4,days.lastIndex/2,days.lastIndex*3/4,days.lastIndex).forEach { index ->
-                    Text(monthDay(days[index].date),Modifier.weight(1f),color=Color.Gray,style=MaterialTheme.typography.labelSmall,textAlign=TextAlign.Center,maxLines=1)
+                    Text(if(index==0)"现在" else monthDay(days[index].date),Modifier.weight(1f),color=Color.Gray,style=MaterialTheme.typography.labelSmall,textAlign=TextAlign.Center,maxLines=1)
                 }
             }
         }
         selectedIndex?.let { index -> Text(
-            "${days[index].date} · ${money(days[index].balanceCents)}",
+            "${if(index==0)"现在" else days[index].date} · ${money(days[index].balanceCents)}",
             Modifier.fillMaxWidth(),color=Green,fontWeight=FontWeight.SemiBold,fontSize=10.sp
         ) }
     }
@@ -479,7 +495,7 @@ private val shortageMessages = listOf(
             EmptyCard("暂无预算。点击这里设置每月总预算。",onClick={budgetEdit=null;showBudget=true})
         }
         items(state.budgets, key={"budget-${it.id}"}) { b -> Column {
-            BudgetSummaryCard(b) { budgetEdit=b;showBudget=true }
+            BudgetSummaryCard(b, state.budgetUsage.getValue(b.id)) { budgetEdit=b;showBudget=true }
             Row { SmallAction(if(b.isActive)"停用" else "启用",{vm.toggleBudget(b.id)})
                 SmallAction("删除",{delete="“${b.name}”预算" to {vm.deleteBudget(b.id)}},Red) }
         } }
@@ -526,16 +542,18 @@ private val shortageMessages = listOf(
     delete?.let { (name, action) -> ConfirmDialog("删除$name？","删除后无法恢复。",{delete=null},{action();delete=null}) }
 }
 
-@Composable private fun BudgetSummaryCard(budget:BudgetEntity,onEdit:()->Unit) {
-    val used=(budget.totalCents-budget.remainingCents).coerceAtLeast(0)
+@Composable private fun BudgetSummaryCard(budget:BudgetEntity, usage:BudgetUsage, onEdit:()->Unit) {
+    val dates = usage.cycle?.let { (start, end) ->
+        monthDay(LocalDate.ofEpochDay(start)) + "–" + monthDay(LocalDate.ofEpochDay(end))
+    } ?: "本期无预算"
     Column(Modifier.fillMaxWidth().background(Panel).border(1.dp,Line).clickable(onClick=onEdit)) {
         Row(Modifier.fillMaxWidth()) {
             BudgetCell("总预算",money(budget.totalCents),"点击金额可修改",Modifier.weight(1f))
             BudgetCell("预算剩余",money(budget.remainingCents),"点击金额可修改",Modifier.weight(1f))
         }
         Row(Modifier.fillMaxWidth()) {
-            BudgetCell("已经使用",money(used),"按当前剩余计算",Modifier.weight(1f))
-            BudgetCell("预算周期",if(budget.period==BudgetPeriod.MONTHLY)"每月" else if(budget.period==BudgetPeriod.WEEKLY)"每周" else "自定义","点击此卡片编辑",Modifier.weight(1f))
+            BudgetCell("已经使用",money(usage.usedCents),"计入本期预算",Modifier.weight(1f))
+            BudgetCell("预算周期",if(budget.period==BudgetPeriod.MONTHLY)"每月" else if(budget.period==BudgetPeriod.WEEKLY)"每周" else "自定义",dates,Modifier.weight(1f))
         }
     }
 }
@@ -1438,7 +1456,10 @@ private fun currencyLabel(code:String)=when(code.uppercase()){
     }
 }
 
-@Composable fun IntegratedCashflowHome(state:com.qiye.ledgerflow.core.LedgerState,pad:PaddingValues,owner:com.qiye.ledgerflow.ui.LedgerViewModel,onCorrection:()->Unit,onPlans:()->Unit,header:@Composable ()->Unit,actual:@Composable ()->Unit){
+@Composable fun IntegratedCashflowHome(state:com.qiye.ledgerflow.core.LedgerState,pad:PaddingValues,owner:com.qiye.ledgerflow.ui.LedgerViewModel,onCorrection:()->Unit,onPlans:()->Unit,actualReady:Boolean,header:@Composable ()->Unit,actual:@Composable ()->Unit){
+    val listState = rememberLazyListState()
+    // A short loading placeholder would clamp a restored position to the top.
+    val restoring = remember(state) { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
     val bridge=remember(owner){CashFlowViewModel(owner)}
     val base by produceState<Pair<com.qiye.ledgerflow.core.LedgerState,CashFlowUiState>?>(null,state){
         val result=withContext(Dispatchers.Default){LedgerFlowTiming.measure("home_base",state.entries.size.toLong()){bridge.homeBase(state)}}
@@ -1452,8 +1473,8 @@ private fun currencyLabel(code:String)=when(code.uppercase()){
     }
     val current=built?.takeIf{it.first===state}?.second
     val ui=current?.getOrNull()?:base?.takeIf{it.first===state}?.second
-    if(ui==null){Box(Modifier.fillMaxSize().padding(pad),contentAlignment=Alignment.Center){CircularProgressIndicator()};return}
-    HomePage(ui,pad,bridge,onPlans,onCorrection,header,actual,current?.exceptionOrNull()?.let{"预测暂不可用：${it.message}"})
+    if(ui==null || (restoring && (current==null || !actualReady))){Box(Modifier.fillMaxSize().padding(pad),contentAlignment=Alignment.Center){CircularProgressIndicator()};return}
+    HomePage(ui,pad,bridge,onPlans,onCorrection,header,actual,listState,current?.exceptionOrNull()?.let{"预测暂不可用：${it.message}"})
 }
 
 @Composable private fun BudgetChoice(state:CashFlowUiState,selected:Long?,onSelect:(Long?)->Unit){

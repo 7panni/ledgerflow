@@ -68,8 +68,8 @@ object ModuleExchange {
             val type=when(p.kind){EntryKind.REPAY->EntryType.DEBT;EntryKind.COLLECT,EntryKind.INCOME->EntryType.INCOME;else->EntryType.EXPENSE}
             plans+=PlannedTransactionEntity(p.sequence,p.title,type,p.amountMinor,p.currencyCode,accountName=target,startDateEpochDay=p.dueEpochDay,repeatRule=RepeatRule.valueOf(p.repeatRule.name),endDateEpochDay=p.endEpochDay,installmentTotal=p.installmentTotal,installmentRemaining=remaining,installmentTotalAmountCents=p.installmentTotalAmountMinor,balanceAppliedThroughEpochDay=cursor,isActive=p.active)
         }
-        val budgets=source.budgets.map{b->val cycle=BudgetRules.cycle(b,today);b.copy(remainingCents=BudgetRules.remaining(source,b,today),startDateEpochDay=cycle?.first?:b.startDateEpochDay,endDateEpochDay=cycle?.second?:b.endDateEpochDay)}
-        val data=ForecastBackup(accounts,plans,budgets,adjustments,source.settings.cashflow,RichLedger.cryptoBalances(source).map{CryptoHoldingEntity(it.key,it.value)})
+        val budgets=source.budgets.map{b->val cycle=BudgetRules.cycle(source,b,today);b.copy(remainingCents=BudgetRules.remaining(source,b,today),startDateEpochDay=cycle?.first?:b.startDateEpochDay,endDateEpochDay=cycle?.second?:b.endDateEpochDay)}
+        val data=ForecastBackup(accounts,plans,budgets,adjustments,source.settings.cashflow.copy(budgetMonthStartDay=source.settings.monthStartDay),RichLedger.cryptoBalances(source).map{CryptoHoldingEntity(it.key,it.value)})
         val text=BackupJson.encode(data);val decoded=BackupJson.decode(text)
         val original=LedgerForecast.forecast(state,today,366);val legacy=CashFlowCalculator().forecast(decoded.accounts,decoded.plans,decoded.budgets,decoded.adjustments,LocalDate.ofEpochDay(today),366)
         require(original.days.zip(legacy.days).all{(a,b)->a.cnyBalanceMinor==b.balanceCents&&a.usdBalanceMinor==b.usdBalanceCents}){"当前兑现/分期/预算无法无损表达为旧v6预测，请用原生现金流模块"}

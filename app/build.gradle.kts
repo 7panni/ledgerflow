@@ -6,8 +6,8 @@ android {
         applicationId = "com.qiye.ledgerflow"
         minSdk = 26
         targetSdk = 35
-        versionCode = 23
-        versionName = "0.2.19-linked-refund"
+        versionCode = 27
+        versionName = "0.2.23-cash"
     }
     buildFeatures { compose = true; buildConfig = true }
     buildTypes {

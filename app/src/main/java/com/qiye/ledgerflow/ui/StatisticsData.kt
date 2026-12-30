@@ -5,7 +5,7 @@ import com.qiyue.cashflow.shared.CivilDate
 
 enum class StatisticsPeriod(val months:Int,val label:String){MONTH(1,"月"),QUARTER(3,"季度"),YEAR(12,"年度")}
 data class StatisticsWindow(val label:String,val range:LongRange,val canPrevious:Boolean,val canNext:Boolean)
-data class StatisticsRow(val category:String,val subcategory:String,val amountMinor:Long,val entries:List<Entry>)
+data class StatisticsRow(val category:String,val subcategory:String,val amountMinor:Long,val entries:List<Entry>,val crossPeriodCredit:Long=0)
 object StatisticsData {
     fun window(today:Long,startDay:Int,period:StatisticsPeriod,offset:Int):StatisticsWindow {
         val month=LedgerCalendar.periodMonth(today,startDay)
@@ -18,11 +18,15 @@ object StatisticsData {
         val label=when(period){StatisticsPeriod.MONTH->"${first.year}年${first.month}月";StatisticsPeriod.QUARTER->"${first.year}年第${(first.month-1)/3+1}季度";StatisticsPeriod.YEAR->"${first.year}年"}
         return StatisticsWindow(label,range,index>firstAllowed,index<lastAllowed)
     }
-    fun entries(state:LedgerState,range:LongRange)=state.entries.filter{it.epochDay in range&&!it.excludeFromStatistics&&it.currencyCode=="CNY"&&it.kind.isOrdinary()}
+    fun entries(state:LedgerState,range:LongRange)=state.statisticsEntries(range)
     fun rows(entries:List<Entry>,kind:EntryKind):List<StatisticsRow> {
         require(kind==EntryKind.EXPENSE||kind==EntryKind.INCOME)
         return entries.filter{if(kind==EntryKind.INCOME)it.kind==EntryKind.INCOME else it.kind==EntryKind.EXPENSE||it.kind==EntryKind.REFUND}
-            .groupBy{it.category to it.subcategory}.map{(name,group)->StatisticsRow(name.first,name.second,group.fold(0L){n,e->Money.add(n,if(e.kind==EntryKind.REFUND)-e.amountMinor else e.amountMinor)},group)}
+            .groupBy { it.category to it.subcategory }.map { (name,group) ->
+                val total = group.fold(0L) { n,e -> Money.add(n,if(e.kind==EntryKind.REFUND) -e.amountMinor else e.amountMinor) }
+                val (credits, details) = group.partition { it.refundOfId != null }
+                StatisticsRow(name.first,name.second,total,details,credits.fold(0L){ n,e -> Money.add(n,e.amountMinor) })
+            }
             .sortedWith(compareByDescending<StatisticsRow>{it.amountMinor}.thenBy{it.category}.thenBy{it.subcategory})
     }
 }

@@ -8,6 +8,32 @@ class LedgerEngineTest {
     private fun expense(state: LedgerState, minor: Long, account: String? = null) = LedgerEngine.saveEntry(state, EntryDraft(EntryKind.EXPENSE, minor, today, 601, "自制支出", account), today)
     private fun addPlan(state: LedgerState, minor: Long = 20_000, day: Long = today + 1) = LedgerEngine.savePlan(state, PlanDraft("自制未来支出", EntryKind.EXPENSE, minor, day, "测试分类"))
 
+    @Test fun homeStartsAtCashEvenIfTodaysIncomeCoversTheShortage() {
+        val state = LedgerEngine.addAccount(initial(), "现金", -500)
+        val income = LedgerEngine.savePlan(state, PlanDraft("到账", EntryKind.INCOME, 1000, today, "测试"))
+        val ledger = addPlan(income, 110000)
+        val home = LedgerForecast.homeForecast(ledger, today, 2)
+        assertEquals(today + 1, LedgerForecast.forecast(ledger, today, 2).firstShortageEpochDay)
+        assertEquals(today, home.firstShortageEpochDay)
+        assertEquals(-500L, home.currentCnyMinor)
+        assertEquals(500L, home.days.first().cnyBalanceMinor)
+        assertEquals(-109500L, home.endCnyMinor)
+        assertEquals(100000L, LedgerEngine.balances(ledger).overallMinor)
+        val recovered = LedgerForecast.homeForecast(income, today, 2)
+        assertEquals(-500L, recovered.lowestCnyMinor)
+        assertEquals(today, recovered.firstShortageEpochDay)
+    }
+
+    @Test fun homeIgnoresHiddenCashAndNegativeInternalBaseline() {
+        val state = LedgerEngine.addAccount(LedgerEngine.addAccount(initial(-1), "现金", 500), "隐藏", -1000)
+        val settings = state.settings.copy(cashflow = state.settings.cashflow.copy(hiddenAccountIdsCsv = state.accounts.last().sequence.toString()))
+        val ledger = addPlan(state.copy(settings = settings), 500)
+        val home = LedgerForecast.homeForecast(ledger, today, 2)
+        assertEquals(HomeAssets.calculate(ledger).cnyMinor, home.currentCnyMinor)
+        assertEquals(0L, home.endCnyMinor)
+        assertNull(home.firstShortageEpochDay)
+    }
+
     @Test fun mixedAccountsAndInternalTransfersKeepOverallIndependent() {
         var state = LedgerEngine.addAccount(initial(), "测试账户甲", 50_000)
         state = LedgerEngine.addAccount(state, "测试账户乙", 20_000)

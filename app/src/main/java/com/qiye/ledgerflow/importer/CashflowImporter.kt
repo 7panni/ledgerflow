@@ -91,7 +91,7 @@ object CashflowImporter {
         if(options.adoptOverall)next=LedgerEngine.correctBalance(next,null,options.overallMinor?:suggested,today,0,"现金流迁入：独立整体余额校准")
         messages+="人民币建议整体余额：${b.accounts.count{it.isActive&&it.includeInForecast&&it.currencyCode=="CNY"}}个参与预测的人民币账户余额合计 ${Money.format(suggested)}；${if(options.adoptOverall)"确认后校准为 ${Money.format(options.overallMinor?:suggested)}"else "本次保留现有独立整体余额"}；美元/持仓不折入。"
         messages+="采用文件中的显示和预测设置，保留现有每月账期。"
-        messages+="保留现有${state.entries.size}条实际账目、${state.categories.size}个分类、${state.debts.size}笔债务；自动过账关闭。来源原字段随全量备份保留。"
+        messages+="保留现有${state.visibleEntryCount}条实际账目、${state.categories.size}个分类、${state.debts.size}笔债务；自动过账关闭。来源原字段随全量备份保留。"
         next=next.copy(cashflowSources=next.cashflowSources+CashflowSource(preview.sourceKey,today,accountMap,planMap,budgetMap,preview.originalJson))
         return CashflowMigrationResult(LedgerEngine.validate(next),messages,suggested)
     }

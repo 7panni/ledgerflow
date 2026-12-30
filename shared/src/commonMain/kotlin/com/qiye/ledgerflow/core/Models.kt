@@ -60,7 +60,9 @@ data class LedgerSettings(val monthStartDay: Int = 1,
     val cashflow: AppSettingsEntity = AppSettingsEntity(onboardingCompleted = true, seeded = true),
     val defaultAccountOrder: List<String> = emptyList(),
     val defaultExpenseCategoryId: String? = null,
-    val defaultExpenseExcludesBudget: Boolean = false)
+    val defaultExpenseExcludesBudget: Boolean = false,
+    val startQuickEntry: Boolean = false,
+    val refundOnReceipt: Boolean = false)
 
 data class DebtArchive(val debtIds:List<String>,val entryIds:List<String>,val contentStamp:String="")
 
@@ -74,7 +76,21 @@ data class LedgerState(
     val cashflowSources: List<CashflowSource> = emptyList(),
     val settledOccurrences:List<SettledOccurrence> = emptyList(), val frozenBudgetSpends:List<FrozenBudgetSpend> = emptyList(),
     val fundingBoundary:Long=0, val moduleImportKeys:List<String> = emptyList(), val debtArchives:List<DebtArchive> = emptyList(),
-)
+) {
+    // Derived only. Cash movements, backup and editing keep the original amounts and dates.
+    val refundsByExpense by lazy {
+        entries.filter { it.refundOfId != null }.groupBy { it.refundOfId!! }
+    }
+    val visibleEntryCount: Int get() = entries.size - refundsByExpense.values.sumOf { it.size }
+
+    private val refundedExpenseDays by lazy {
+        entries.filter { it.id in refundsByExpense }.associate { it.id to it.epochDay }
+    }
+    internal fun budgetDay(entry: Entry): Long {
+        val original = entry.refundOfId ?: return entry.epochDay
+        return if (settings.refundOnReceipt) entry.epochDay else refundedExpenseDays.getValue(original)
+    }
+}
 
 data class EntryDraft(val kind: EntryKind, val amountMinor: Long, val epochDay: Long,
     val minuteOfDay: Int, val category: String, val accountId: String? = null,

@@ -11,22 +11,28 @@ import java.time.LocalDate
 
 internal val LocalCashflowSaving=staticCompositionLocalOf { false }
 data class TransferUndo(val entryId:String)
-data class CashFlowUiState(val accounts:List<AccountEntity>,val plans:List<PlannedTransactionEntity>,val budgets:List<BudgetEntity>,val adjustments:List<AdjustmentEntity>,val cryptoHoldings:List<CryptoHoldingEntity>,val settings:AppSettingsEntity,val horizonDays:Int,val summary:CashFlowSummary,val nextDates:Map<Long,LocalDate?> = emptyMap(),val remainingPeriods:Map<Long,Int> = emptyMap(),val remainingAmounts:Map<Long,Long> = emptyMap(),val confirmedPeriods:Map<Long,Int> = emptyMap(),val message:String?=null,val pendingTransferUndo:TransferUndo?=null,val isReady:Boolean=true)
+data class BudgetUsage(val cycle: Pair<Long, Long>?, val usedCents: Long)
+data class CashFlowUiState(val accounts:List<AccountEntity>,val plans:List<PlannedTransactionEntity>,val budgets:List<BudgetEntity>,val adjustments:List<AdjustmentEntity>,val cryptoHoldings:List<CryptoHoldingEntity>,val settings:AppSettingsEntity,val horizonDays:Int,val summary:CashFlowSummary,val nextDates:Map<Long,LocalDate?> = emptyMap(),val remainingPeriods:Map<Long,Int> = emptyMap(),val remainingAmounts:Map<Long,Long> = emptyMap(),val confirmedPeriods:Map<Long,Int> = emptyMap(),val message:String?=null,val pendingTransferUndo:TransferUndo?=null,val isReady:Boolean=true, val budgetUsage:Map<Long,BudgetUsage> = emptyMap())
 
 class CashFlowViewModel(val owner:LedgerViewModel,val openOccurrences:(Long)->Unit={}) {
     private var undoEntryId:String?=null
     fun state(s:LedgerState):CashFlowUiState {
         val balances=LedgerEngine.balances(s);val today=LocalClock.today();val horizon=s.settings.cashflow.defaultHorizonDays
-        val f=LedgerForecast.forecast(s,today,horizon)
+        val f=LedgerForecast.homeForecast(s,today,horizon,balances)
         val accounts=s.accounts.filter { it.active&&!it.archived }.map { AccountEntity(it.sequence,it.name,it.openingMinor,balances.accountsMinor.getValue(it.id),it.currencyCode,it.exchangeRateToCnyMicros,it.includeInForecast,it.accountType,it.active) }
         val plans=s.plans.filterNot { it.temporary }.map { p->PlannedTransactionEntity(p.sequence,p.title,if(p.kind.isOutflow())EntryType.EXPENSE else EntryType.INCOME,p.amountMinor,p.currencyCode,0,p.accountId?.let { id->s.accounts.first { it.id==id }.name }?:"无账户",startDateEpochDay=p.dueEpochDay,repeatRule=RepeatRule.valueOf(p.repeatRule.name),endDateEpochDay=p.endEpochDay,installmentTotal=p.installmentTotal,installmentRemaining=p.installmentRemaining,installmentTotalAmountCents=p.installmentTotalAmountMinor,balanceAppliedThroughEpochDay=p.postingFromEpochDay?.minus(1),isActive=p.active,usesBudget=p.usesBudget,budgetId=p.budgetId) }
         val nextDates=s.plans.associate { p->p.sequence to RichLedger.occurrences(s,p,today+366,maxOf(p.dueEpochDay,today)).firstOrNull { !it.confirmed }?.dueEpochDay?.let(LocalDate::ofEpochDay) }
         val adjustments=s.plans.filter { it.temporary }.map { p->AdjustmentEntity(p.sequence,p.title,AdjustmentType.TEMPORARY,p.amountMinor,p.accountId?.let { id->s.accounts.first { it.id==id }.name }?:"无账户",p.dueEpochDay,!p.kind.isOutflow(),p.usesBudget,(s.entries.any { it.planId==p.id }||s.settledOccurrences.any{it.planId==p.id}),p.budgetId) }
-        val summary=CashFlowSummary(f.currentCnyMinor,f.currentUsdMinor,f.endCnyMinor,f.endUsdMinor,minOf(f.currentCnyMinor,f.lowestCnyMinor),LocalDate.ofEpochDay(if(f.currentCnyMinor<=f.lowestCnyMinor)today else f.lowestEpochDay?:today),maxOf(f.currentCnyMinor,f.highestCnyMinor),LocalDate.ofEpochDay(if(f.currentCnyMinor>=f.highestCnyMinor)today else f.highestEpochDay?:today),if(f.currentCnyMinor<0)LocalDate.ofEpochDay(today) else f.firstShortageEpochDay?.let(LocalDate::ofEpochDay),f.budgetRemainingMinor,0,f.days.map { d->CashFlowDay(LocalDate.ofEpochDay(d.epochDay),d.cnyBalanceMinor,d.usdBalanceMinor,d.accountBalancesMinor,d.events.map { ForecastEvent(it.name,it.amountMinor,it.currencyCode,it.accountName,it.kind) }) })
+        val summary=CashFlowSummary(f.currentCnyMinor,f.currentUsdMinor,f.endCnyMinor,f.endUsdMinor,f.lowestCnyMinor,f.lowestEpochDay?.let(LocalDate::ofEpochDay),f.highestCnyMinor,f.highestEpochDay?.let(LocalDate::ofEpochDay),f.firstShortageEpochDay?.let(LocalDate::ofEpochDay),f.budgetRemainingMinor,0,f.days.map { d->CashFlowDay(LocalDate.ofEpochDay(d.epochDay),d.cnyBalanceMinor,d.usdBalanceMinor,d.accountBalancesMinor,d.events.map { it.toForecastEvent() }) })
+        val budgetUsage = s.budgets.associate { budget ->
+            val cycle = BudgetRules.cycle(s, budget, today)
+            budget.id to BudgetUsage(cycle, cycle?.let { BudgetRules.spent(s, budget, it) } ?: 0L)
+        }
         return CashFlowUiState(accounts,plans,s.budgets.map { it.copy(remainingCents=BudgetRules.remaining(s,it,today)) },adjustments,RichLedger.cryptoBalances(s).map { CryptoHoldingEntity(it.key,it.value) },s.settings.cashflow.copy(budgetMonthStartDay=s.settings.monthStartDay),horizon,summary,nextDates,
             remainingPeriods=s.plans.associate{p->p.sequence to if(p.installmentTotal>1)(p.installmentRemaining-(s.entries.count{it.planId==p.id}+s.settledOccurrences.count{it.planId==p.id})).coerceAtLeast(0) else 0},
             remainingAmounts=s.plans.filter{it.installmentTotal>1}.associate{p->p.sequence to RichLedger.occurrences(s,p,minOf(LedgerCalendar.lastDay,maxOf(today,p.dueEpochDay)+p.installmentTotal*32L+366)).filter{!it.confirmed}.fold(0L){total,o->Money.add(total,o.amountMinor)}},
-            confirmedPeriods=s.plans.associate{p->p.sequence to (s.entries.count{it.planId==p.id}+s.settledOccurrences.count{it.planId==p.id})})
+            confirmedPeriods=s.plans.associate{p->p.sequence to (s.entries.count{it.planId==p.id}+s.settledOccurrences.count{it.planId==p.id})},
+            budgetUsage=budgetUsage)
     }
     fun homeBase(s:LedgerState):CashFlowUiState {
         val current=LedgerEngine.balances(s).overallMinor
@@ -57,7 +63,13 @@ class CashFlowViewModel(val owner:LedgerViewModel,val openOccurrences:(Long)->Un
     fun savePlan(p:PlannedTransactionEntity,onSuccess:()->Unit={})=mutate("计划已保存",onSuccess){s->val old=s.plans.firstOrNull { it.sequence==p.id };val account=s.accounts.firstOrNull { it.name==p.accountName };val currency=if(account?.currencyCode=="CRYPTO")p.currencyCode else account?.currencyCode?:"CNY"
         LedgerEngine.savePlan(s,PlanDraft(p.name,if(old!=null&&!old.kind.isOrdinary())old.kind else if(p.type==EntryType.INCOME)EntryKind.INCOME else EntryKind.EXPENSE,p.amountCents,p.startDateEpochDay,old?.category?:if(p.type==EntryType.INCOME)"其他收入" else "其他支出",account?.id,old?.note.orEmpty(),currency,com.qiyue.cashflow.shared.CoreRepeatRule.valueOf(p.repeatRule.name),p.endDateEpochDay,p.installmentTotal,p.installmentRemaining,p.installmentTotalAmountCents,p.isActive,usesBudget=p.usesBudget,categoryId=old?.categoryId?.takeIf{old.kind==(if(p.type==EntryType.INCOME)EntryKind.INCOME else EntryKind.EXPENSE)},debtId=old?.debtId,isInterest=old?.isInterest?:false,budgetId=p.budgetId,postingFromEpochDay=old?.postingFromEpochDay),old?.id,LocalClock.today()) }
     fun saveAdjustment(a:AdjustmentEntity,onSuccess:()->Unit={})=mutate("临时收支已保存",onSuccess){s->val old=s.plans.firstOrNull { it.sequence==a.id };val account=s.accounts.firstOrNull { it.name==a.accountName };LedgerEngine.savePlan(s,PlanDraft(a.name,if(a.isIncome)EntryKind.INCOME else EntryKind.EXPENSE,a.amountCents,a.dateEpochDay,old?.category?:if(a.isIncome)"其他收入" else "其他支出",account?.id,currencyCode=account?.currencyCode?:"CNY",temporary=true,usesBudget=a.usesBudget,budgetId=a.budgetId),old?.id)}
-    fun saveBudget(b:BudgetEntity,onSuccess:()->Unit={})=mutate("预算已保存",onSuccess){s->val old=s.budgets.firstOrNull { it.id==b.id };val recalibrate=old==null||b.remainingCents!=BudgetRules.remaining(s,old,LocalClock.today());RichLedger.saveBudget(s,b.copy(monthStartDay=if(b.period==BudgetPeriod.MONTHLY)(if(old!=null&&!recalibrate)old.monthStartDay else s.settings.monthStartDay)else null),recalibrate,LocalClock.today())}
+    fun saveBudget(b: BudgetEntity, onSuccess: () -> Unit = {}) = mutate("预算已保存", onSuccess) { state ->
+        val today = LocalClock.today()
+        val old = state.budgets.firstOrNull { it.id == b.id }
+        val recalibrate = old == null || b.remainingCents != BudgetRules.remaining(state, old, today)
+        val monthStartDay = state.settings.monthStartDay.takeIf { b.period == BudgetPeriod.MONTHLY }
+        RichLedger.saveBudget(state, b.copy(monthStartDay = monthStartDay), recalibrate, today)
+    }
     fun toggleBudget(id:Long)=safe { mutate("预算状态已更新"){s->val b=s.budgets.first { it.id==id };RichLedger.saveBudget(s,b.copy(isActive=!b.isActive),false)} }
     fun deleteBudget(id:Long)=safe { mutate("预算已删除"){RichLedger.deleteBudget(it,id)} }
     fun deletePlan(id:Long)=safe { mutate("计划已删除"){s->LedgerEngine.deletePlan(s,s.plans.first { it.sequence==id }.id)} }

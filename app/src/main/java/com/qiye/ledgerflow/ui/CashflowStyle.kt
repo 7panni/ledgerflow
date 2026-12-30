@@ -115,6 +115,13 @@ data class CashflowBill(
     val amountMinor: Long, val isTransfer: Boolean = false, val detail: String = "", val currencyCode: String = "CNY",
 )
 
+internal fun CashflowBill.amountText(): String = when {
+    isTransfer -> "↔ ${nativeMoney(amountMinor,currencyCode)}"
+    amountMinor == 0L -> nativeMoney(0,currencyCode)
+    amountMinor < 0 -> "−" + nativeMoney(-amountMinor,currencyCode)
+    else -> "+" + nativeMoney(amountMinor,currencyCode)
+}
+
 @Composable fun UpcomingEventsCard(upcoming: List<CashflowBill>,onDelete:((String)->Unit)?=null,canDelete:(String)->Boolean={true},refundAction:(String)->(()->Unit)?={null},onSelect: (String) -> Unit) {
     Column(Modifier.fillMaxWidth().background(Panel).border(1.dp, Line)) {
         upcoming.forEachIndexed { index, event ->
@@ -124,7 +131,7 @@ data class CashflowBill(
                 Box(Modifier.width(92.dp).height(66.dp)) {
                     if (index < upcoming.lastIndex) Box(Modifier.align(Alignment.BottomStart).offset(x = 18.dp).width(1.dp).height(34.dp).background(Line))
                     if (index > 0) Box(Modifier.align(Alignment.TopStart).offset(x = 18.dp).width(1.dp).height(28.dp).background(Line))
-                    Box(Modifier.align(Alignment.CenterStart).offset(x = 13.dp).size(11.dp).background(if (event.amountMinor < 0) ExpenseColor else LedgerGreen, CircleShape).border(2.dp, Panel, CircleShape))
+                    Box(Modifier.align(Alignment.CenterStart).offset(x = 13.dp).size(11.dp).background(when { event.amountMinor == 0L -> Muted; event.amountMinor < 0 -> ExpenseColor; else -> LedgerGreen }, CircleShape).border(2.dp, Panel, CircleShape))
                     Row(Modifier.align(Alignment.CenterStart).padding(start = 34.dp), verticalAlignment = Alignment.Bottom) {
                         Text(date.day.toString(), fontSize = 18.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.width(3.dp))
@@ -142,7 +149,7 @@ data class CashflowBill(
                     if (event.detail.isNotBlank()) Text(event.detail, color = Muted, fontSize = 9.sp, lineHeight = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 Spacer(Modifier.width(6.dp))
-                Text(if (event.isTransfer) "↔ ${nativeMoney(event.amountMinor,event.currencyCode)}" else (if(event.amountMinor<0)"−" else "+")+nativeMoney(kotlin.math.abs(event.amountMinor),event.currencyCode), color = if (event.isTransfer) Ink else if (event.amountMinor < 0) ExpenseColor else LedgerGreen, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Text(event.amountText(), color = if (event.isTransfer || event.amountMinor==0L) Ink else if (event.amountMinor < 0) ExpenseColor else LedgerGreen, fontWeight = FontWeight.Bold, fontSize = 12.sp)
             }
             }}
             if (index < upcoming.lastIndex) HorizontalDivider(Modifier.padding(start = 36.dp), color = Line)

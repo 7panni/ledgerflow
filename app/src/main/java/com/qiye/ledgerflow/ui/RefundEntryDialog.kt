@@ -17,16 +17,17 @@ import androidx.compose.ui.unit.dp
 import com.qiye.ledgerflow.core.*
 
 private fun refundableAmount(state: LedgerState, expense: Entry): Long =
-    expense.amountMinor - state.entries.filter { it.refundOfId == expense.id }.sumOf { it.amountMinor }
+    expense.amountMinor - state.refundsByExpense[expense.id].orEmpty().sumOf { it.amountMinor }
 
 @Composable
-internal fun RefundEntryDialog(state: LedgerState, id: String, vm: LedgerViewModel, onClose: () -> Unit) {
+internal fun RefundEntryDialog(state: LedgerState, id: String, vm: LedgerViewModel, onEdit: (String) -> Unit, onClose: () -> Unit) {
     val expense = state.entries.firstOrNull { it.id == id && it.kind == EntryKind.EXPENSE }
     if (expense == null) {
         LaunchedEffect(id) { onClose() }
         return
     }
 
+    var reverseId by rememberSaveable(id) { mutableStateOf<String?>(null) }
     val currency = expense.currencyCode
     val remaining = remember(state, expense) { refundableAmount(state, expense) }
     val today = LocalClock.today()
@@ -40,14 +41,27 @@ internal fun RefundEntryDialog(state: LedgerState, id: String, vm: LedgerViewMod
     var error by rememberSaveable(id) { mutableStateOf<String?>(null) }
     val belowCeiling = runCatching { CurrencyUnits.parse(amount, currency) in 1..remaining }.getOrDefault(false)
 
+    reverseId?.let { refundId ->
+        EntryDeleteDialog(state, refundId, vm) { reverseId = null }
+        return
+    }
     AlertDialog(
         onDismissRequest = { if (!vm.busy) onClose() },
-        title = { Text("记录退款") },
+        title = { Text(if(remaining==0L) "退款明细" else "记录退款") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val originalLabel = listOf(expense.category, expense.subcategory).filter { it.isNotBlank() }.joinToString(" / ")
                 Text("$originalLabel · ${LedgerCalendar.format(expense.epochDay)}")
                 Text("原支出 ${nativeMoney(expense.amountMinor, currency)} · 可退 ${nativeMoney(remaining, currency)}")
+                state.refundsByExpense[id].orEmpty().forEach { refund ->
+                    HorizontalDivider()
+                    Text("${LedgerCalendar.format(refund.epochDay)} · ${state.accountName(refund.accountId)} · ${nativeMoney(refund.amountMinor,currency)}")
+                    if(refund.note.isNotBlank()) Text(refund.note)
+                    androidx.compose.foundation.layout.Row {
+                        TextButton(enabled=!vm.busy,onClick={onEdit(refund.id)}) { Text("编辑") }
+                        TextButton(enabled=!vm.busy,onClick={reverseId=refund.id}) { Text("撤销") }
+                    }
+                }
                 if (remaining > 0L) {
                     OutlinedTextField(amount, { amount = it; error = null }, Modifier.fillMaxWidth(),
                         label = { Text("退款金额（$currency）") }, enabled = !vm.busy, singleLine = true,
@@ -65,7 +79,7 @@ internal fun RefundEntryDialog(state: LedgerState, id: String, vm: LedgerViewMod
             }
         },
         confirmButton = {
-            TextButton(enabled = !vm.busy && belowCeiling && accountId != null, onClick = {
+            if(remaining>0) TextButton(enabled = !vm.busy && belowCeiling && accountId != null, onClick = {
                 val minor = CurrencyUnits.parse(amount, currency)
                 val destination = accountId
                 val day = date

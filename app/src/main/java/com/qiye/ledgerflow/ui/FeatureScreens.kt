@@ -32,7 +32,20 @@ import com.qiye.ledgerflow.importer.*
 }
 @Composable fun RecordsScreen(state:LedgerState,padding:PaddingValues,onEntry:(Entry)->Unit,onDelete:(Entry)->Unit,onRefund:(Entry)->Unit){
     var query by rememberSaveable{mutableStateOf("")};var kind by rememberSaveable{mutableStateOf<EntryKind?>(null)}
-    val selected=remember(state,query,kind){state.entries.filter{e->(kind==null||e.kind==kind)&& (query.isBlank()||listOf(e.category,e.subcategory,e.billNote(state),e.tags,state.accountName(e.accountId),LedgerCalendar.format(e.epochDay),e.kind.label(),CurrencyUnits.format(e.amountMinor,e.currencyCode)).any{it.contains(query,true)})}.sortedWith(compareByDescending<Entry>{it.epochDay}.thenByDescending{it.minuteOfDay}.thenByDescending{it.second}.thenByDescending{it.sequence})}
+    val rows = remember(state) { state.netEntries() }
+    val selected = remember(state,query,kind) {
+        rows.filter { e ->
+            val refunds = state.refundsByExpense[e.id].orEmpty()
+            val matchesKind = kind==null || e.kind==kind || (kind==EntryKind.REFUND && refunds.isNotEmpty())
+            matchesKind && (query.isBlank() ||
+                listOf(e.category,e.subcategory,e.billNote(state),e.tags,state.accountName(e.accountId),
+                    LedgerCalendar.format(e.epochDay),e.kind.label(),CurrencyUnits.format(e.amountMinor,e.currencyCode))
+                    .any { it.contains(query,true) } ||
+                (refunds.isNotEmpty() && CurrencyUnits.format(e.amountMinor + refunds.sumOf { it.amountMinor },e.currencyCode).contains(query)) ||
+                refunds.any { r -> listOf(r.kind.label(),r.note,state.accountName(r.accountId),
+                    LedgerCalendar.format(r.epochDay),CurrencyUnits.format(r.amountMinor,r.currencyCode)).any { it.contains(query,true) } })
+        }.sortedWith(compareByDescending<Entry>{it.epochDay}.thenByDescending{it.minuteOfDay}.thenByDescending{it.second}.thenByDescending{it.sequence})
+    }
     LazyColumn(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),contentPadding=PaddingValues(14.dp,0.dp,14.dp,86.dp),verticalArrangement=Arrangement.spacedBy(9.dp)){
         item{OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),label={Text("搜索分类、备注、标签、账户、日期或金额")},singleLine=true)}
         item{Row(Modifier.horizontalScroll(rememberScrollState())){FilterChip(kind==null,{kind=null},{Text("全部")});listOf(EntryKind.EXPENSE,EntryKind.INCOME,EntryKind.TRANSFER,EntryKind.REFUND).forEach{v->FilterChip(kind==v,{kind=v},{Text(v.label(),fontSize=11.sp)})}}}
@@ -125,63 +138,90 @@ import com.qiye.ledgerflow.importer.*
 @Composable fun DebtsScreen(state:LedgerState,padding:PaddingValues,vm:LedgerViewModel,onBack:()->Unit,onEntry:(Entry)->Unit){
     var selected by remember{mutableStateOf<String?>(null)};var create by remember{mutableStateOf(false)};var settle by remember{mutableStateOf(false)};var edit by remember{mutableStateOf(false)}
     var side by remember{mutableStateOf(DebtKind.BORROWED)};var person by remember{mutableStateOf("")};var amount by remember{mutableStateOf("")};var day by remember{mutableStateOf(LedgerCalendar.format(LocalClock.today()))};var due by remember{mutableStateOf("")};var interest by remember{mutableStateOf("0")};var account by remember{mutableStateOf<String?>(null)};var note by remember{mutableStateOf("")};var error by remember{mutableStateOf<String?>(null)};var request by rememberSaveable{mutableStateOf("")};var budgetId by remember{mutableStateOf<Long?>(null)}
-    var expandedPerson by remember{mutableStateOf<String?>(null)}
+    var personKey by rememberSaveable{mutableStateOf<String?>(null)}
     var repayGroup by remember{mutableStateOf<String?>(null)}
     val groups=remember(state){DebtGroups.all(state)}
     var showArchived by rememberSaveable{mutableStateOf(false)}
     val people=remember(state){DebtGroups.people(state)}
     val visiblePeople=people.filter{showArchived||!DebtGroups.isPersonArchived(state,it)}
-    fun begin(d:Debt?=null){side=d?.kind?:DebtKind.BORROWED;person=d?.person.orEmpty();amount=d?.let{CurrencyUnits.format(it.principalMinor,it.currencyCode)}?:"";day=LedgerCalendar.format(d?.openedEpochDay?:LocalClock.today());due=d?.dueEpochDay?.let(LedgerCalendar::format).orEmpty();interest=d?.let{if(it.interestProvided)CurrencyUnits.format(it.interestMinor,it.currencyCode)else ""}?:"0";account=d?.accountId;note=debtVisibleNote(d?.note.orEmpty());error=null}
-    LazyColumn(Modifier.fillMaxSize().padding(padding),contentPadding=PaddingValues(14.dp,0.dp,14.dp,30.dp),verticalArrangement=Arrangement.spacedBy(9.dp)){
-        item{SectionTitle("借贷","‹ 管理",onBack)}
+    val current = people.firstOrNull { it.key == personKey }
+    val names = people.filter { it.key.startsWith("person:") }.map { it.name.trim() }.distinct().sorted()
+    var deleting by remember { mutableStateOf<Debt?>(null) }
+    var deleteError by remember { mutableStateOf<String?>(null) }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val detailState = androidx.compose.foundation.lazy.rememberLazyListState()
+    androidx.activity.compose.BackHandler(enabled = current != null) { personKey = null }
+    LaunchedEffect(current?.key) { if (current == null) personKey = null }
+    fun remove(d: Debt) { deleting = d; deleteError = null }
+    fun begin(d:Debt?=null){side=d?.kind?:DebtKind.BORROWED;person=d?.person ?: current?.takeIf { it.key.startsWith("person:") }?.name.orEmpty();amount=d?.let{CurrencyUnits.format(it.principalMinor,it.currencyCode)}?:"";day=LedgerCalendar.format(d?.openedEpochDay?:LocalClock.today());due=d?.dueEpochDay?.let(LedgerCalendar::format).orEmpty();interest=d?.let{if(it.interestProvided)CurrencyUnits.format(it.interestMinor,it.currencyCode)else ""}?:"0";account=d?.accountId;note=debtVisibleNote(d?.note.orEmpty());error=null}
+    LazyColumn(Modifier.fillMaxSize().padding(padding), state = if (current == null) listState else detailState,
+        contentPadding=PaddingValues(14.dp,0.dp,14.dp,30.dp),verticalArrangement=Arrangement.spacedBy(9.dp)){
+        item {
+            if (current == null) SectionTitle("借贷","‹ 管理",onBack)
+            else SectionTitle(current.name,"‹ 借贷") { personKey = null }
+        }
+        if (current == null || current.key.startsWith("person:")) {
         item{Row(horizontalArrangement=Arrangement.spacedBy(10.dp)){
             Button({begin();side=DebtKind.BORROWED;create=true},Modifier.weight(1f),shape=RoundedCornerShape(0.dp)){Text("借入")}
             OutlinedButton({begin();side=DebtKind.LENT;create=true},Modifier.weight(1f),shape=RoundedCornerShape(0.dp)){Text("借出")}
         }}
-        item{Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-            Spacer(Modifier.weight(1f));TextButton({showArchived=!showArchived}){Text(if(showArchived)"隐藏已归档"else "显示已归档")}
-        }}
-        if(visiblePeople.isEmpty())item{EmptyHint(if(groups.isEmpty())"暂无借贷记录。"else "已归档的借贷已隐藏。")}
-        items(visiblePeople,key={it.key}){personGroup->PanelBox{
-            Row(Modifier.fillMaxWidth().clickable{expandedPerson=if(expandedPerson==personGroup.key)null else personGroup.key},verticalAlignment=Alignment.CenterVertically){
-                Text(personGroup.name,Modifier.weight(1f),fontSize=15.sp,fontWeight=FontWeight.Bold)
-                Text(if(expandedPerson==personGroup.key)"▴"else "▾",fontSize=13.sp,color=Muted)
+        }
+        if (current == null) {
+            item { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton({showArchived=!showArchived}) { Text(if(showArchived)"隐藏已归档" else "显示已归档") }
+            } }
+            if(visiblePeople.isEmpty()) item { EmptyHint(if(groups.isEmpty())"暂无借贷记录。" else "已归档的借贷已隐藏。") }
+            items(visiblePeople,key={it.key}) { p -> PanelBox {
+                Row(Modifier.fillMaxWidth().clickable { personKey = p.key }.heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Text(p.name,Modifier.weight(1f),fontSize=15.sp,fontWeight=FontWeight.Bold)
+                    Text("${p.groups.sumOf { it.loans.size }} 笔借款  ›",fontSize=12.sp,color=Muted)
+                }
+            } }
+        } else {
+            current.groups.forEach { g ->
+                item { PanelBox {
+                    Text("${g.currencyCode} · ${if(g.kind==DebtKind.BORROWED)"借入" else "借出"} · ${g.loans.size} 笔",fontSize=14.sp,fontWeight=FontWeight.Bold)
+                    Text("本金 ${nativeMoney(g.principalMinor,g.currencyCode)} · 已还 ${nativeMoney(g.repaidMinor,g.currencyCode)}",fontSize=12.sp)
+                    Text("未结 ${nativeMoney(g.remainingMinor,g.currencyCode)}",fontSize=14.sp,fontWeight=FontWeight.Bold)
+                    g.unmatched.forEach{u->Text("${LedgerCalendar.format(u.entry.epochDay)}：${u.reason} ${nativeMoney(u.amountMinor,g.currencyCode)}，待核对",fontSize=10.sp,color=ExpenseColor)}
+                    if(g.key.startsWith("unknown-"))Text("对方未填写，暂不与其他记录合并。",fontSize=10.sp,color=Muted)
+                    if(g.remainingMinor>0&&!g.key.startsWith("unknown-"))TextButton({repayGroup=g.key;amount=CurrencyUnits.format(g.remainingMinor,g.currencyCode);day=LedgerCalendar.format(LocalClock.today());account=g.loans.firstOrNull()?.accountId?.takeIf{id->state.accounts.any{it.id==id&&AccountManagement.selectable(it)}};note="";request="group-${state.nextSequence}";error=null}){Text(if(g.kind==DebtKind.BORROWED)"归还本金"else "收回本金")}
+                } }
+                items(g.loans,key={it.id}) { d -> PanelBox {
+                    Column(Modifier.fillMaxWidth().clickable { selected=d.id }.padding(vertical=6.dp)) {
+                        Text("${LedgerCalendar.format(d.openedEpochDay)} · 本金 ${nativeMoney(d.principalMinor,d.currencyCode)}",fontSize=14.sp,fontWeight=FontWeight.SemiBold)
+                        Text("未结 ${nativeMoney(g.remainingByDebt.getValue(d.id),d.currencyCode)} · 查看明细 ›",fontSize=12.sp,color=Muted)
+                        d.dueEpochDay?.let { Text("到期 ${LedgerCalendar.format(it)}",fontSize=12.sp,color=Muted) }
+                        if(debtVisibleNote(d.note).isNotBlank()) Text(debtVisibleNote(d.note),fontSize=12.sp,color=Muted,maxLines=2)
+                    }
+                    Row {
+                        TextButton({ selected=d.id; begin(d); edit=true }) { Text("编辑") }
+                        TextButton({ remove(d) }) { Text("删除",color=ExpenseColor) }
+                    }
+                } }
             }
-            if(expandedPerson==personGroup.key){
+            item {
+                val personGroup = current
                 val archived=DebtGroups.isPersonArchived(state,personGroup)
                 val eligible=DebtGroups.canArchivePerson(state,personGroup)
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                     TextButton(enabled=!vm.busy&&(archived||eligible),onClick={vm.change(if(archived)"此人借贷已恢复显示"else "此人借贷已归档"){if(archived)DebtGroups.restorePerson(it,personGroup.key)else DebtGroups.archivePerson(it,personGroup.key)}}){Text(if(archived)"恢复此人"else "归档此人")}
                     if(!archived&&!eligible)Text(if(personGroup.groups.any{it.unmatched.isNotEmpty()})"有待核对"else "尚未结清",fontSize=10.sp,color=Muted)
                 }
-            personGroup.groups.forEach{g->
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Text("${g.currencyCode} · ${if(g.kind==DebtKind.BORROWED)"借入"else "借出"}",Modifier.weight(1f),fontSize=14.sp,fontWeight=FontWeight.Bold)
-                Text("${g.entries.size}笔",fontSize=10.sp,color=Muted)
             }
-            val projects=g.loans
-            val shownPrincipal=projects.fold(0L){n,d->Money.add(n,d.principalMinor)}
-            val shownRemaining=projects.fold(0L){n,d->Money.add(n,g.remainingByDebt.getValue(d.id))}
-            Text("本金 ${nativeMoney(shownPrincipal,g.currencyCode)} · 已还 ${nativeMoney(shownPrincipal-shownRemaining,g.currencyCode)}",fontSize=12.sp)
-            Text("未结 ${nativeMoney(shownRemaining,g.currencyCode)}",fontSize=14.sp,fontWeight=FontWeight.Bold)
-            projects.forEach{d->Column(Modifier.fillMaxWidth().padding(top=7.dp)){
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                    Column(Modifier.weight(1f).clickable{selected=d.id}){
-                        Text("${LedgerCalendar.format(d.openedEpochDay)} · 本金 ${nativeMoney(d.principalMinor,d.currencyCode)}",fontSize=12.sp,fontWeight=FontWeight.SemiBold)
-                        Text("未结 ${nativeMoney(g.remainingByDebt.getValue(d.id),d.currencyCode)} · 查看明细 ›",fontSize=10.sp,color=Muted)
-                        if(debtVisibleNote(d.note).isNotBlank())Text(debtVisibleNote(d.note),fontSize=10.sp,color=Muted,maxLines=2)
-                    }
-
-                }
-                DebtProjectRecords(state,d.id,onEntry)
-            }}
-            g.unmatched.forEach{u->Text("${LedgerCalendar.format(u.entry.epochDay)}：${u.reason} ${nativeMoney(u.amountMinor,g.currencyCode)}，待核对",fontSize=10.sp,color=ExpenseColor)}
-            if(g.key.startsWith("unknown-"))Text("对方未填写，暂不与其他记录合并。",fontSize=10.sp,color=Muted)
-            if(g.remainingMinor>0&&!g.key.startsWith("unknown-"))TextButton({repayGroup=g.key;amount=CurrencyUnits.format(g.remainingMinor,g.currencyCode);day=LedgerCalendar.format(LocalClock.today());account=g.loans.firstOrNull()?.accountId?.takeIf{id->state.accounts.any{it.id==id&&AccountManagement.selectable(it)}};note="";request="group-${state.nextSequence}";error=null}){Text(if(g.kind==DebtKind.BORROWED)"归还本金"else "收回本金")}
-
-            }
-            }
-        }}
+        }
+    }
+    deleting?.let { d ->
+        AlertDialog(onDismissRequest={ if(!vm.busy) deleting=null },title={Text("删除这笔借款？")},
+            text={ Column {
+                Text("${d.person} · ${LedgerCalendar.format(d.openedEpochDay)} · ${if(d.kind==DebtKind.BORROWED)"借入" else "借出"} ${nativeMoney(d.principalMinor,d.currencyCode)}")
+                Text("将同时删除这笔本金流水和关联计划。有还款或收款时，请先在明细中核对并撤销。")
+                deleteError?.let { Text(it,color=ExpenseColor) }
+            } },
+            confirmButton={ TextButton(enabled=!vm.busy,onClick={
+                vm.changeWithFailure("借款已删除",{selected=null;deleting=null},{deleteError=it}) { RichLedger.deleteDebt(it,d.id) }
+            }) { Text("确认删除",color=ExpenseColor) } },
+            dismissButton={ TextButton({deleting=null},enabled=!vm.busy) { Text("取消") } })
     }
     groups.firstOrNull{it.key==repayGroup}?.let{g->AlertDialog(onDismissRequest={repayGroup=null},title={Text(if(g.kind==DebtKind.BORROWED)"归还本金"else "收回本金")},text={Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
         Text("${g.person} · 未结${nativeMoney(g.remainingMinor,g.currencyCode)}")
@@ -190,22 +230,33 @@ import com.qiye.ledgerflow.importer.*
         OutlinedTextField(day,{day=it},label={Text("日期 YYYY-MM-DD")});OutlinedTextField(note,{note=it},label={Text("备注")});error?.let{Text(it,color=ExpenseColor)}
     }},confirmButton={TextButton(enabled=!vm.busy,onClick={try{val value=CurrencyUnits.parse(amount,g.currencyCode);val date=LedgerCalendar.parse(day);val fn:(LedgerState)->LedgerState={DebtGroups.repay(it,g.key,value,date,LocalClock.minute(),account,note,LocalClock.today(),request)};fn(state);vm.change("本金已记录",{repayGroup=null},fn)}catch(e:Exception){error=e.message}}){Text("保存")}},dismissButton={TextButton({repayGroup=null}){Text("取消")}})}
     val debt=state.debts.firstOrNull{it.id==selected}
-    if(debt!=null&&!settle&&!edit)AlertDialog(onDismissRequest={selected=null},title={Text(debt.person)},text={Column(Modifier.heightIn(max=470.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+    if(debt!=null&&!settle&&!edit&&deleting==null)AlertDialog(onDismissRequest={selected=null},title={Text(debt.person)},text={Column(Modifier.heightIn(max=470.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
         Text("${if(LedgerImport.uncertain(state,debt))"已关联后本金余额"else "未结本金"} ${nativeMoney(RichLedger.outstanding(state,debt.id),debt.currencyCode)}${if(debt.interestProvided)"\n未结利息 ${nativeMoney(RichLedger.interestOutstanding(state,debt.id),debt.currencyCode)}"else ""}",fontWeight=FontWeight.Bold)
         if(LedgerImport.uncertain(state,debt))Text("有日期或金额不符的归还记录，请查看分组中的差额。",fontSize=11.sp,color=ExpenseColor)
         if(debtVisibleNote(debt.note).isNotBlank())Text(debtVisibleNote(debt.note))
         if(RichLedger.outstanding(state,debt.id)>0&&!LedgerImport.uncertain(state,debt))Button({amount=CurrencyUnits.format(RichLedger.outstanding(state,debt.id),debt.currencyCode);interest=CurrencyUnits.format(RichLedger.interestOutstanding(state,debt.id),debt.currencyCode);day=LedgerCalendar.format(LocalClock.today());account=debt.accountId?.takeIf{id->state.accounts.any{it.id==id&&AccountManagement.selectable(it)}};request="settlement-${debt.id}-${state.nextSequence}";budgetId=state.budgets.filter{it.isActive}.singleOrNull()?.id;error=null;settle=true},shape=RoundedCornerShape(0.dp)){Text(if(debt.kind==DebtKind.BORROWED)"部分 / 全部还款" else "部分 / 全部收回")}
-        OutlinedButton({begin(debt);edit=true},shape=RoundedCornerShape(0.dp)){Text("编辑对方 / 到期日 / 约定利息")}
+        OutlinedButton({begin(debt);edit=true},shape=RoundedCornerShape(0.dp)){Text("编辑借款")}
         DebtProjectRecords(state,debt.id){selected=null;onEntry(it)}
         DebtGroups.projectEntries(state,debt.id).map{it.entry}.filter{it.settlementId!=null&&it.kind in listOf(EntryKind.REPAY,EntryKind.COLLECT)}.forEach{e->TextButton(enabled=!vm.busy,onClick={vm.change("本次本息已撤销"){RichLedger.undoSettlement(it,e.settlementId!!)}}){Text("撤销${LedgerCalendar.format(e.epochDay)}本次本息（全部原记录）")}}
-        TextButton(enabled=!vm.busy,onClick={vm.change("债务已删除",{selected=null}){RichLedger.deleteDebt(it,debt.id)}}){Text("删除债务（有还款时需先撤销）",color=ExpenseColor)}
+        TextButton(enabled=!vm.busy,onClick={remove(debt)}){Text("删除债务（有还款时需先撤销）",color=ExpenseColor)}
     }},confirmButton={TextButton({selected=null}){Text("关闭")}})
     if(create||edit){val existing=if(edit)debt else null;val code=existing?.currencyCode?:state.accounts.firstOrNull{it.id==account}?.currencyCode?:"CNY"
-        AlertDialog(onDismissRequest={if(!vm.busy){create=false;edit=false}},title={Text(if(edit)"编辑债务" else "建立债务")},text={Column(Modifier.heightIn(max=470.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+        AlertDialog(onDismissRequest={if(!vm.busy){create=false;edit=false}},title={Text(if(edit)"编辑借款" else "新增借款")},text={Column(Modifier.heightIn(max=470.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
             if(!edit)Row{DebtKind.entries.forEach{v->FilterChip(side==v,{side=v},{Text(if(v==DebtKind.BORROWED)"我借入" else "我借出")})}}
-            OutlinedTextField(person,{person=it},label={Text("对方")});if(!edit){AccountPicker(state.copy(accounts=state.accounts.filter{it.currencyCode!="CRYPTO"}),account,{account=it});OutlinedTextField(amount,{amount=it},label={Text("本金（$code）")});OutlinedTextField(day,{day=it},label={Text("借款日期 YYYY-MM-DD")})}
+            var picking by remember { mutableStateOf(false) }
+            OutlinedTextField(person,{person=it},singleLine=true,label={Text("对方姓名")},trailingIcon={
+                if(names.isNotEmpty()) Box {
+                    TextButton({picking=true}) { Text("已有姓名 ▾") }
+                    DropdownMenu(picking,{picking=false},Modifier.heightIn(max=260.dp)) {
+                        names.forEach { name -> DropdownMenuItem({Text(name)},{person=name;picking=false}) }
+                    }
+                }
+            })
+            if(!edit) AccountPicker(state.copy(accounts=state.accounts.filter{it.currencyCode!="CRYPTO"}),account,{account=it})
+            OutlinedTextField(amount,{amount=it},label={Text("本金（$code）")})
+            OutlinedTextField(day,{day=it},label={Text("借款日期 YYYY-MM-DD")})
             OutlinedTextField(due,{due=it},label={Text("到期日期（选填）")});OutlinedTextField(interest,{interest=it},label={Text("约定总利息（$code，选填）")});OutlinedTextField(note,{note=it},label={Text("备注")});error?.let{Text(it,color=ExpenseColor)}
-        }},confirmButton={TextButton(enabled=!vm.busy,onClick={try{val end=due.takeIf{it.isNotBlank()}?.let(LedgerCalendar::parse);val intValue=if(interest.isBlank())0 else CurrencyUnits.parse(interest,code);val fn:(LedgerState)->LedgerState={s->if(existing!=null)RichLedger.updateDebt(s,existing.id,person,end,intValue,debtSavedNote(existing.note,note),interestProvided=interest.isNotBlank())else RichLedger.createDebt(s,side,person,CurrencyUnits.parse(amount,code),LedgerCalendar.parse(day),account,end,intValue,note,LocalClock.today(),interestProvided=interest.isNotBlank())};fn(state);vm.change("债务已保存",{create=false;edit=false},fn)}catch(e:Exception){error=e.message}}){Text("保存")}},dismissButton={TextButton({create=false;edit=false}){Text("取消")}})
+        }},confirmButton={TextButton(enabled=!vm.busy,onClick={try{val end=due.takeIf{it.isNotBlank()}?.let(LedgerCalendar::parse);val intValue=if(interest.isBlank())0 else CurrencyUnits.parse(interest,code);val fn:(LedgerState)->LedgerState={s->if(existing!=null)RichLedger.reviseDebt(s,existing.id,person,CurrencyUnits.parse(amount,code),LedgerCalendar.parse(day),end,intValue,debtSavedNote(existing.note,note),LocalClock.today(),interestProvided=interest.isNotBlank())else RichLedger.createDebt(s,side,person,CurrencyUnits.parse(amount,code),LedgerCalendar.parse(day),account,end,intValue,note,LocalClock.today(),interestProvided=interest.isNotBlank())};fn(state);vm.changeWithFailure("借款已保存",{create=false;edit=false;selected=null;personKey="person:"+person.trim()},{error=it},fn)}catch(e:Exception){error=e.message}}){Text("保存")}},dismissButton={TextButton({create=false;edit=false}){Text("取消")}})
     }
     if(settle&&debt!=null)AlertDialog(onDismissRequest={if(!vm.busy)settle=false},title={Text(if(debt.kind==DebtKind.BORROWED)"归还本金 / 利息" else "收回本金 / 利息")},text={Column(Modifier.heightIn(max=430.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
         Text("未结本金 ${nativeMoney(RichLedger.outstanding(state,debt.id),debt.currencyCode)}")

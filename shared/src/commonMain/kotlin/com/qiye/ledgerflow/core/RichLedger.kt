@@ -135,6 +135,30 @@ object RichLedger {
         }
         return LedgerEngine.validate(next)
     }
+    fun reviseDebt(state: LedgerState, id: String, person: String, principal: Long, day: Long,
+                   due: Long?, interest: Long, note: String, today: Long, interestProvided: Boolean): LedgerState {
+        val debt = state.debts.first { it.id == id }
+        require(principal > 0) { "本金必须大于零" }
+        require(day <= today) { "借款日期不能晚于今天" }
+        require(due == null || due >= day) { "到期日不能早于借款日期" }
+        val opening = if (debt.kind == DebtKind.BORROWED) EntryKind.BORROW else EntryKind.LEND
+        val revised = state.copy(
+            debts = state.debts.map {
+                if (it.id != id) it else it.copy(person = person.trim(), principalMinor = principal, openedEpochDay = day)
+            },
+            entries = state.entries.map {
+                if (it.debtId != id || it.kind != opening) it else it.copy(
+                    amountMinor = principal, epochDay = day,
+                    note = if (it.note.trim() == debt.note.trim()) note.trim() else it.note,
+                    debtCounterparty = if (person.trim() != debt.person) person.trim() else it.debtCounterparty
+                )
+            }
+        )
+        // Earlier loans can absorb payments previously allocated to another loan.
+        fun allocations(s: LedgerState) = DebtGroups.all(s).flatMap { it.allocations }.toSet()
+        require(allocations(state) == allocations(revised)) { "修改会改变已有还款的分配，请先核对或撤销相关还款" }
+        return updateDebt(revised, id, person.trim(), due, interest, note, interestProvided)
+    }
     fun updateDebt(state:LedgerState,id:String,person:String,due:Long?,interest:Long,note:String,interestProvided:Boolean=true):LedgerState {
         val d=state.debts.first { it.id==id };var next=state.copy(debts=state.debts.map { if(it.id==id)it.copy(person=person.trim(),dueEpochDay=due,interestMinor=interest,note=note.trim(),interestProvided=interestProvided) else it })
         val oldPlans=next.plans.filter { it.debtId==id }
@@ -163,13 +187,14 @@ object RichLedger {
     }
     fun undoSettlement(state: LedgerState, requestId: String): LedgerState = LedgerEngine.validate(state.copy(entries = state.entries.filterNot { it.settlementId == requestId }))
     fun deleteDebt(state: LedgerState, id: String): LedgerState {
+        require(state.entries.none { it.debtId == id && it.isInterest }) { "请先撤销此笔利息记录" }
         require(outstanding(state,id)==state.debts.first{it.id==id}.principalMinor && state.entries.none { it.debtId == id && it.kind in listOf(EntryKind.REPAY, EntryKind.COLLECT) } ) { "请先撤销此债务的还款/收款" }
         val planIds = state.plans.filter { it.debtId == id }.map { it.id }.toSet()
         return LedgerEngine.validate(state.copy(debts = state.debts.filterNot { it.id == id }, entries = state.entries.filterNot { it.debtId == id }, plans = state.plans.filterNot { it.debtId == id }, occurrenceOverrides = state.occurrenceOverrides.filterNot { it.planId in planIds }))
     }
     fun saveBudget(state: LedgerState, budget: BudgetEntity, recalibrateRemaining: Boolean = true, asOfDay: Long = budget.startDateEpochDay): LedgerState {
         val old=state.budgets.firstOrNull { it.id==budget.id }; val id=old?.id ?: state.nextSequence
-        val currentCycle=if(recalibrateRemaining && budget.period!=BudgetPeriod.CUSTOM) BudgetRules.cycle(budget,asOfDay) else null
+        val currentCycle=if(recalibrateRemaining && budget.period!=BudgetPeriod.CUSTOM) BudgetRules.cycle(state,budget,asOfDay) else null
         val next=budget.copy(id=id,remainingCents=if(old!=null && !recalibrateRemaining) old.remainingCents else budget.remainingCents,
             baselineSequence=if(old!=null && !recalibrateRemaining)old.baselineSequence else state.nextSequence-1,
             startDateEpochDay=if(old!=null&&!recalibrateRemaining&&old.period==budget.period)old.startDateEpochDay else currentCycle?.first ?: budget.startDateEpochDay,endDateEpochDay=if(old!=null&&!recalibrateRemaining&&old.period==budget.period)old.endDateEpochDay else currentCycle?.second ?: budget.endDateEpochDay)
@@ -183,58 +208,77 @@ object RichLedger {
 
 /** Cycle calculation adapted from the user's CoreForecastEngine; actual spend is applied once. */
 object BudgetRules {
-    fun monthlyStartDay(b:BudgetEntity):Int=b.monthStartDay?:CivilDate.fromEpochDay(b.startDateEpochDay).day
-    fun cycle(b: BudgetEntity, day: Long): Pair<Long,Long>? {
+    fun cycle(state: LedgerState, b: BudgetEntity, day: Long): Pair<Long, Long>? =
+        cycle(b, day, state.settings.monthStartDay)
+
+    fun monthlyStartDay(b: BudgetEntity): Int =
+        b.monthStartDay ?: CivilDate.fromEpochDay(b.startDateEpochDay).day
+
+    fun cycle(b: BudgetEntity, day: Long, monthStartDay: Int = monthlyStartDay(b)): Pair<Long, Long>? {
         if (day < b.startDateEpochDay) return null
-        if (b.period == BudgetPeriod.CUSTOM) return if (day <= b.endDateEpochDay) b.startDateEpochDay to b.endDateEpochDay else null
-        if (b.period == BudgetPeriod.WEEKLY) { val start = b.startDateEpochDay + ((day - b.startDateEpochDay) / 7) * 7; return start to start + 6 }
-        if(b.monthStartDay!=null){val m=LedgerCalendar.periodMonth(day,b.monthStartDay);val range=LedgerCalendar.period(m.year,m.month,b.monthStartDay);return maxOf(range.first,b.startDateEpochDay) to range.last}
-        val initial = CivilDate.fromEpochDay(b.startDateEpochDay); val current = CivilDate.fromEpochDay(day)
-        val months = (current.year-initial.year)*12 + current.month-initial.month
-        var start = initial.plusMonths(months)
-        if (start.toEpochDay() > day) start = initial.plusMonths(months-1)
-        val index = (start.year-initial.year)*12 + start.month-initial.month
-        return start.toEpochDay() to initial.plusMonths(index+1).toEpochDay()-1
-    }
-    fun unifyMonthStart(state:LedgerState,dayOfMonth:Int,today:Long):LedgerState {
-        require(dayOfMonth in 1..31){"请输入1—31"}
-        val marker=state.nextSequence
-        val frozen=state.frozenBudgetSpends.toMutableList()
-        val budgets=state.budgets.map{b->if(b.period!=BudgetPeriod.MONTHLY)b else {
-            val oldCycle=cycle(b,today)
-            if(oldCycle==null)b.copy(monthStartDay=dayOfMonth)else {
-                val used=spent(state,b,oldCycle);val left=remaining(state,b,today)
-                val m=LedgerCalendar.periodMonth(today,dayOfMonth);val range=LedgerCalendar.period(m.year,m.month,dayOfMonth)
-                frozen.removeAll{it.budgetId==b.id}
-                if(used!=0L)frozen+=FrozenBudgetSpend(b.id,range.first,used,marker)
-                b.copy(startDateEpochDay=range.first,endDateEpochDay=range.last,remainingCents=Money.add(left,used),baselineSequence=marker-1,monthStartDay=dayOfMonth)
+        return when (b.period) {
+            BudgetPeriod.CUSTOM -> if (day <= b.endDateEpochDay) b.startDateEpochDay to b.endDateEpochDay else null
+            BudgetPeriod.WEEKLY -> {
+                val start = b.startDateEpochDay + ((day - b.startDateEpochDay) / 7) * 7
+                start to start + 6
             }
-        }}
-        return LedgerEngine.validate(state.copy(nextSequence=marker+1,budgets=budgets,frozenBudgetSpends=frozen,settings=state.settings.copy(monthStartDay=dayOfMonth,cashflow=state.settings.cashflow.copy(budgetMonthStartDay=dayOfMonth))))
+            BudgetPeriod.MONTHLY -> {
+                val month = LedgerCalendar.periodMonth(day, monthStartDay)
+                val range = LedgerCalendar.period(month.year, month.month, monthStartDay)
+                maxOf(range.first, b.startDateEpochDay) to range.last
+            }
+        }
     }
-    private fun assigned(state: LedgerState, e: Entry): Long? = e.budgetId
-    fun spent(state: LedgerState, b: BudgetEntity, range: Pair<Long,Long>): Long = state.entries.filter { e ->
-        e.sequence > b.baselineSequence && !e.fundsDetached && e.affectsBudget && !e.excludeFromBudget && e.currencyCode == "CNY" && e.epochDay in range.first..range.second && e.kind in listOf(EntryKind.EXPENSE,EntryKind.REFUND) && assigned(state,e) == b.id
-    }.fold(state.frozenBudgetSpends.filter{it.budgetId==b.id&&it.cycleStart==range.first&&it.capturedSequence>b.baselineSequence}.fold(0L){n,it->Money.add(n,it.amountMinor)}) { total,e -> Money.add(total,if(e.kind == EntryKind.REFUND) -e.amountMinor else e.amountMinor) }
+
+    fun unifyMonthStart(state: LedgerState, dayOfMonth: Int): LedgerState {
+        require(dayOfMonth in 1..31) { "请输入1—31" }
+        return LedgerEngine.validate(state.copy(
+            settings = state.settings.copy(
+                monthStartDay = dayOfMonth,
+                cashflow = state.settings.cashflow.copy(budgetMonthStartDay = dayOfMonth),
+            ),
+            budgets = state.budgets.map { if (it.period == BudgetPeriod.MONTHLY) it.copy(monthStartDay = dayOfMonth) else it },
+        ))
+    }
+
+    fun spent(state: LedgerState, b: BudgetEntity, range: Pair<Long, Long>): Long {
+        val frozen = state.frozenBudgetSpends.asSequence()
+            .filter { it.budgetId == b.id && it.capturedSequence > b.baselineSequence }
+            .filter {
+                // A frozen total has no individual dates. Keep it with its recorded start date.
+                val start = if (b.period == BudgetPeriod.MONTHLY) cycle(state, b, it.cycleStart)?.first else it.cycleStart
+                start == range.first
+            }
+            .fold(0L) { total, item -> Money.add(total, item.amountMinor) }
+
+        return state.entries.asSequence().filter { e ->
+            e.sequence > b.baselineSequence && !e.fundsDetached && e.affectsBudget &&
+                !e.excludeFromBudget && e.currencyCode == "CNY" && state.budgetDay(e) in range.first..range.second &&
+                e.budgetId == b.id && (e.kind == EntryKind.EXPENSE || e.kind == EntryKind.REFUND)
+        }.fold(frozen) { total, e ->
+            Money.add(total, if (e.kind == EntryKind.REFUND) -e.amountMinor else e.amountMinor)
+        }
+    }
+
     fun allowance(state: LedgerState, b: BudgetEntity, day: Long): Long {
-        val target = cycle(b,day) ?: return 0
+        val target = cycle(state,b,day) ?: return 0
         var c = b.startDateEpochDay to b.endDateEpochDay
-        if (b.period != BudgetPeriod.CUSTOM) c = cycle(b,b.startDateEpochDay)!!
+        if (b.period != BudgetPeriod.CUSTOM) c = cycle(state,b,b.startDateEpochDay)!!
         var amount = b.remainingCents
         if (!b.carryOver && c.first != target.first) return b.totalCents
         while (c.first < target.first) {
             val unused = Money.add(amount,-spent(state,b,c)).coerceAtLeast(0)
             amount = Money.add(b.totalCents, if(b.carryOver) unused else 0)
-            c = cycle(b,c.second+1) ?: return 0
+            c = cycle(state,b,c.second+1) ?: return 0
         }
         return amount
     }
     fun remaining(state: LedgerState, b: BudgetEntity, day: Long): Long {
-        val c = cycle(b,day) ?: return 0
+        val c = cycle(state,b,day) ?: return 0
         return Money.add(allowance(state,b,day),-spent(state,b,c)).coerceAtLeast(0)
     }
     fun forecastBudgets(state: LedgerState, today: Long, horizon: Int): List<CoreBudget> = state.budgets.filter { it.isActive }.flatMap { b ->
-        (today until today+horizon).mapNotNull { cycle(b,it) }.distinct().map { c ->
+        (today until today+horizon).mapNotNull { cycle(state,b,it) }.distinct().map { c ->
             val amount = remaining(state,b,maxOf(today,c.first))
             CoreBudget(b.id,b.name,amount,amount,CoreBudgetPeriod.CUSTOM,c.first,c.second,CoreBudgetMethod.valueOf(b.method.name),b.chargeDay)
         }

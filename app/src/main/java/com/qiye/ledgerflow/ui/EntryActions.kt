@@ -27,11 +27,14 @@ internal fun deleteActualEntry(state:LedgerState,id:String):LedgerState {
 @Composable internal fun EntryDeleteDialog(state:LedgerState,id:String,vm:LedgerViewModel,onDeleted:()->Unit={},onDismiss:()->Unit) {
     val entry=state.entries.firstOrNull{it.id==id}
     if(entry==null){LaunchedEffect(id){onDismiss()};return}
+    val hasRefunds = id in state.refundsByExpense
     AlertDialog(onDismissRequest={if(!vm.busy)onDismiss()},title={Text("确认删除/撤销？")},text={Text(
-        if(!entryCanDelete(entry))"建立本金请在债务管理中删除整笔债务"
+        if(hasRefunds)"请先长按这笔支出，选择「退款」，撤销已关联的退款。"
+        else if(entry.refundOfId!=null)"撤销这次退款后，原支出和账户余额会重新计算。"
+        else if(!entryCanDelete(entry))"建立本金请在债务管理中删除整笔债务"
         else if(entry.settlementId!=null)"将同时撤销这一笔还款/收款的本金和利息，并恢复未结本金。"
         else "余额按保留的校正和其他账目重新计算；关联计划期次将恢复待发生。")},
-        confirmButton={TextButton(enabled=!vm.busy&&entryCanDelete(entry),onClick={vm.change("记录已撤销",{onDismiss();onDeleted()}){deleteActualEntry(it,id)}}){Text("确认")}},
+        confirmButton={TextButton(enabled=!vm.busy&&!hasRefunds&&entryCanDelete(entry),onClick={vm.change("记录已撤销",{onDismiss();onDeleted()}){deleteActualEntry(it,id)}}){Text("确认")}},
         dismissButton={TextButton(enabled=!vm.busy,onClick=onDismiss){Text("保留")}})
 }
 

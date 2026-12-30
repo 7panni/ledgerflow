@@ -35,16 +35,51 @@ class FeedbackFixesTest {
         s=RichLedger.saveBudget(s,BudgetEntity(name="自制自定义",totalCents=900,remainingCents=800,period=BudgetPeriod.CUSTOM,startDateEpochDay=today,endDateEpochDay=today+9,accountName=""))
         val custom=s.budgets.last();val funds=LedgerEngine.balances(s)
         s=s.copy(settings=s.settings.copy(monthStartDay=1,cashflow=s.settings.cashflow.copy(budgetMonthStartDay=10)))
-        s=BudgetRules.unifyMonthStart(s,31,today);val b=s.budgets.first{it.id==id}
+        s=BudgetRules.unifyMonthStart(s,31);val b=s.budgets.first{it.id==id}
         assertEquals(funds,LedgerEngine.balances(s));assertEquals(custom,s.budgets.last())
         assertEquals(31,s.settings.monthStartDay);assertEquals(31,s.settings.cashflow.budgetMonthStartDay)
         assertEquals(10000L,BudgetRules.spent(s,b,BudgetRules.cycle(b,today)!!));assertEquals(50000L,BudgetRules.remaining(s,b,today))
         assertEquals("2026-02-28",LedgerCalendar.format(BudgetRules.cycle(b,LedgerCalendar.parse("2026-03-01"))!!.first))
         assertEquals("2026-03-31",LedgerCalendar.format(BudgetRules.cycle(b,LedgerCalendar.parse("2026-04-01"))!!.first))
         s=RichLedger.saveBudget(s,b.copy(name="只改名"),false,today);assertEquals(50000L,BudgetRules.remaining(s,s.budgets.first{it.id==id},today))
-        val repeat=BudgetRules.unifyMonthStart(s,31,today);assertEquals(50000L,BudgetRules.remaining(repeat,repeat.budgets.first{it.id==id},today))
+        val repeat=BudgetRules.unifyMonthStart(s,31);assertEquals(50000L,BudgetRules.remaining(repeat,repeat.budgets.first{it.id==id},today))
         assertEquals(repeat,codec.decode(codec.encode(repeat)))
         val cleared=DataModules.clearBook(repeat,today);assertEquals(50000L,BudgetRules.remaining(cleared,cleared.budgets.first{it.id==id},today))
+    }
+    @Test fun legacyMonthlyBudgetFollowsTheLedgerCycleAndRecalculatesFromEntries() {
+        val start = LedgerCalendar.parse("2026-11-01")
+        val boundary = LedgerCalendar.parse("2026-11-21")
+        val asOf = boundary + 2
+        val legacy = BudgetEntity(name="自制月预算",totalCents=6_000,remainingCents=6_000,
+            period=BudgetPeriod.MONTHLY,startDateEpochDay=start,endDateEpochDay=start+29,accountName="")
+        var state = RichLedger.saveBudget(LedgerState(), legacy)
+        fun enter(amount: Long, day: Long, excluded: Boolean = false) {
+            state = LedgerEngine.saveEntry(state, EntryDraft(EntryKind.EXPENSE, amount, day, 0,
+                "测试", excludeFromBudget=excluded), asOf)
+        }
+        enter(4_000, boundary-1)
+        enter(7_000, boundary)
+        enter(500, boundary, excluded=true)
+        val charged = state.entries[1]
+        state = LedgerEngine.saveEntry(state, EntryDraft(EntryKind.REFUND, 500, boundary+1,
+            0, "退款", refundOfId=charged.id), asOf)
+
+        // Old installations can already have the accounting preference while the budget retains day 1.
+        val mismatched = state.copy(settings=state.settings.copy(monthStartDay=21))
+        val budget = mismatched.budgets.single()
+        val cycle = BudgetRules.cycle(mismatched, budget, asOf)!!
+        assertEquals(boundary to LedgerCalendar.parse("2026-12-20"), cycle)
+        assertEquals(6_500L, BudgetRules.spent(mismatched, budget, cycle))
+        assertEquals(0L, LedgerForecast.forecast(mismatched, asOf, 30).budgetRemainingMinor)
+        assertEquals(2_000L, BudgetRules.remaining(mismatched, budget, boundary-1))
+
+        val updated = BudgetRules.unifyMonthStart(state, 21)
+        assertEquals(state.entries, updated.entries)
+        assertEquals(state.frozenBudgetSpends, updated.frozenBudgetSpends)
+        assertEquals(updated, BudgetRules.unifyMonthStart(updated, 21))
+        val withoutRefund = LedgerEngine.deleteEntry(updated, updated.entries.last().id)
+        val withoutCharge = LedgerEngine.deleteEntry(withoutRefund, charged.id)
+        assertEquals(6_000L, BudgetRules.remaining(withoutCharge, withoutCharge.budgets.single(), asOf))
     }
     @Test fun multipleSamePersonPrincipalsAndUnknownPersonStaySeparateWithPendingRepayment(){
         val a=row("借入","100");val rows=listOf(a,a,row("借出","300"),row("借入","80",person=""),row("还款","40","2026-02-02"),row("收回","50","2026-02-03"))

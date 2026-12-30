@@ -20,12 +20,24 @@ import com.qiye.ledgerflow.BuildConfig
 import com.qiye.ledgerflow.core.*
 
 @Composable fun ManageScreen(state:LedgerState,padding:PaddingValues,vm:LedgerViewModel,onFeature:(String)->Unit,onExport:()->Unit,onRestore:()->Unit,onExportPrevious:()->Unit){
+    var refundTiming by remember { mutableStateOf(false) }
     var entryDefaults by remember{mutableStateOf(false)}
     var accountOrder by remember{mutableStateOf(false)}
-    var settings by remember{mutableStateOf(false)};var start by remember(state.settings.monthStartDay){mutableStateOf(state.settings.monthStartDay.toString())};var error by remember{mutableStateOf<String?>(null)};var showCorrections by remember{mutableStateOf(false)};var cycleDetails by remember{mutableStateOf(false)}
+    var settings by remember{mutableStateOf(false)};var start by remember(state.settings.monthStartDay){mutableStateOf(state.settings.monthStartDay.toString())};var error by remember{mutableStateOf<String?>(null)};var showCorrections by remember{mutableStateOf(false)}
     LazyColumn(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),contentPadding=PaddingValues(14.dp,0.dp,14.dp,24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
         item{SectionTitle("记账设置")}
         item{ManageGroup{
+            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp).heightIn(min=50.dp),verticalAlignment=Alignment.CenterVertically) {
+                Text("启动时直接记账",Modifier.weight(1f),fontSize=13.sp)
+                Switch(checked=state.settings.startQuickEntry,enabled=!vm.busy,onCheckedChange={ enabled ->
+                    vm.change(if(enabled) "启动时进入记一笔" else "启动时进入首页") {
+                        it.copy(settings=it.settings.copy(startQuickEntry=enabled))
+                    }
+                })
+            }
+            HorizontalDivider(color=Line,thickness=.5.dp)
+            ManageRow("退款归期",if(state.settings.refundOnReceipt)"退款到账日" else "原支出日"){refundTiming=true}
+            HorizontalDivider(color=Line,thickness=.5.dp)
             ManageRow("默认账户顺序","按余额选择"){accountOrder=true};HorizontalDivider(color=Line,thickness=.5.dp)
             ManageRow("日常支出默认值","分类 / 预算"){entryDefaults=true};HorizontalDivider(color=Line,thickness=.5.dp)
             ManageRow("分类管理"){onFeature("categories")};HorizontalDivider(color=Line,thickness=.5.dp)
@@ -54,6 +66,22 @@ import com.qiye.ledgerflow.core.*
         }}
         item{Text("记账与现金流 ${BuildConfig.VERSION_NAME.substringBefore('-')}\n本机离线保存 · 桌面可添加快速记账＋",fontSize=10.sp,color=Muted)}
     }
+    if(refundTiming) AlertDialog(
+        onDismissRequest={refundTiming=false},title={Text("退款归期")},
+        text={Column {
+            Text("统计和预算将按所选日期重新计算。原账目始终显示退款后的金额，账户按实际到账日入账。",fontSize=13.sp)
+            listOf(false to "原支出日（默认）",true to "退款到账日").forEach { (receipt,label) ->
+                Row(Modifier.fillMaxWidth().clickable(enabled=!vm.busy) {
+                    if(receipt==state.settings.refundOnReceipt) refundTiming=false
+                    else vm.change("退款归期已保存",{refundTiming=false}) {
+                        it.copy(settings=it.settings.copy(refundOnReceipt=receipt))
+                    }
+                }.heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
+                    RadioButton(selected=state.settings.refundOnReceipt==receipt,onClick=null)
+                    Text(label,Modifier.padding(start=12.dp))
+                }
+            }
+        }},confirmButton={TextButton({refundTiming=false}){Text("取消")}})
     if(entryDefaults)ExpenseDefaultsDialog(state,vm){entryDefaults=false}
     if(accountOrder)DefaultAccountOrderDialog(state,vm){accountOrder=false}
     if(settings)AlertDialog(onDismissRequest={if(!vm.busy)settings=false},title={Text("每月账期")},text={Column(Modifier.heightIn(max=440.dp).verticalScroll(rememberScrollState())){
@@ -62,19 +90,10 @@ import com.qiye.ledgerflow.core.*
         if(chosen!=null){val month=LedgerCalendar.periodMonth(LocalClock.today(),chosen);val range=LedgerCalendar.period(month.year,month.month,chosen)
             Text("本期：${LedgerCalendar.format(range.first)} — ${LedgerCalendar.format(range.last)}",fontSize=12.sp)
         }
-        Text("用于首页、统计和月预算。保存会调整已有月预算周期，保留已用和剩余；周/自定义预算不变。",fontSize=11.sp)
+        Text("首页、统计和月预算共用此账期。修改后，预算内账目按新日期重新归期。",fontSize=11.sp)
         Text("短月从月末起算，下月恢复所选日期。",fontSize=10.sp,color=Muted)
-        val monthly=state.budgets.filter{it.period==com.qiye.ledgerflow.cashflow.data.BudgetPeriod.MONTHLY}
-        val different=monthly.count{BudgetRules.monthlyStartDay(it)!=(chosen?:state.settings.monthStartDay)}
-        if(different>0||state.settings.cashflow.budgetMonthStartDay!=state.settings.monthStartDay){
-            TextButton({cycleDetails=!cycleDetails}){Text(if(cycleDetails)"收起现有预算"else if(different>0)"${different}个月预算将调整 · 查看"else "旧账期设置不同 · 查看")}
-            if(cycleDetails){
-                if(state.settings.cashflow.budgetMonthStartDay!=state.settings.monthStartDay)Text("旧预算默认${state.settings.cashflow.budgetMonthStartDay}日起，保存后采用上方日期。",fontSize=10.sp,color=Muted)
-                monthly.forEach{b->val c=BudgetRules.cycle(b,LocalClock.today());Text("${b.name} · 每月${BudgetRules.monthlyStartDay(b)}日 · "+(c?.let{"${LedgerCalendar.format(it.first)} — ${LedgerCalendar.format(it.second)}"}?:"尚未开始"),fontSize=10.sp,color=Muted)}
-            }
-        }
         error?.let{Text(it,color=ExpenseColor)}
-    }},confirmButton={TextButton(enabled=!vm.busy,onClick={val d=start.toIntOrNull();if(d==null||d !in 1..31)error="请输入1—31"else vm.migrate("统一账期已保存",{settings=false}){BudgetRules.unifyMonthStart(it,d,LocalClock.today())}}){Text("保存")}},dismissButton={TextButton({settings=false}){Text("取消")}})
+    }},confirmButton={TextButton(enabled=!vm.busy,onClick={val d=start.toIntOrNull();if(d==null||d !in 1..31)error="请输入1—31"else vm.migrate("统一账期已保存",{settings=false}){BudgetRules.unifyMonthStart(it,d)}}){Text("保存")}},dismissButton={TextButton({settings=false}){Text("取消")}})
 }
 @Composable private fun ManageGroup(content:@Composable ColumnScope.()->Unit)=Column(Modifier.fillMaxWidth().background(Panel).border(1.dp,Line),content=content)
 @Composable private fun ManageRow(label:String,detail:String="",onClick:()->Unit)=Row(Modifier.fillMaxWidth().clickable(onClick=onClick).heightIn(min=50.dp).padding(horizontal=12.dp,vertical=9.dp),verticalAlignment=Alignment.CenterVertically){

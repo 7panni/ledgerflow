@@ -59,6 +59,8 @@ data class CoreForecastEvent(
     val currencyCode: String,
     val accountName: String,
     val kind: String,
+    // 逾期款项计入预测首日，仍保留各期实际到期日（含延期）。
+    val dueEpochDay: Long? = null,
 )
 
 data class CoreForecastDay(

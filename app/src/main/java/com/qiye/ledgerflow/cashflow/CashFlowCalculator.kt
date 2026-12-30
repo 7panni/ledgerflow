@@ -10,7 +10,19 @@ data class ForecastEvent(
     val currencyCode: String,
     val accountName: String,
     val kind: String,
+    val dueDate: LocalDate? = null,
 )
+
+internal fun CoreForecastEvent.toForecastEvent() =
+    ForecastEvent(name, amountMinor, currencyCode, accountName, kind, dueEpochDay?.let(LocalDate::ofEpochDay))
+
+internal fun List<CashFlowDay>.homeEvents(today: LocalDate): Pair<List<ForecastEvent>, List<ForecastEvent>> {
+    val last = today.plusDays(6)
+    return asSequence().takeWhile { it.date <= last }
+        .flatMap { it.events.asSequence() }
+        .filter { it.dueDate != null && it.dueDate <= last }
+        .partition { it.dueDate!! < today }
+}
 
 data class CashFlowDay(
     val date: LocalDate,
@@ -73,7 +85,7 @@ class CashFlowCalculator(private val engine: CoreForecastEngine = CoreForecastEn
                     usdBalanceCents = day.usdBalanceMinor,
                     accountBalancesCents = day.accountBalancesMinor,
                     events = day.events.map { event ->
-                        ForecastEvent(event.name, event.amountMinor, event.currencyCode, event.accountName, event.kind)
+                        event.toForecastEvent()
                     },
                 )
             },

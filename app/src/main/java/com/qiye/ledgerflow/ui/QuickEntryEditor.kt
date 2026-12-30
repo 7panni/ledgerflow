@@ -52,6 +52,7 @@ internal fun EntryDraft.withQuickEntryHistory(old:Entry?):EntryDraft = if(old==n
     val opening=old?.debtId!=null&&old.kind in listOf(EntryKind.BORROW,EntryKind.LEND)
     val lockedKind=old!=null&&(old.kind==EntryKind.REFUND||!old.kind.isOrdinary()&&old.kind!=EntryKind.TRANSFER)
     val linkedRefund=old?.refundOfId!=null
+    val refunded = state.refundsByExpense[id].orEmpty().sumOf { it.amountMinor }
     var kind by rememberSaveable(id){mutableStateOf(old?.kind?:EntryKind.EXPENSE)}
     var expression by rememberSaveable(id){mutableStateOf(old?.let{CurrencyUnits.format(it.amountMinor,it.currencyCode)}?:"")};var calculated by rememberSaveable(id){mutableStateOf(false)}
     val defaultCategory=state.defaultExpenseCategory()
@@ -161,7 +162,7 @@ internal fun EntryDraft.withQuickEntryHistory(old:Entry?):EntryDraft = if(old==n
             (if(lockedKind)listOf(kind)else listOf(EntryKind.EXPENSE,EntryKind.INCOME,EntryKind.TRANSFER).filter{it!=EntryKind.TRANSFER||old?.planId==null}).forEach{value->Column(Modifier.weight(1f).clickable(enabled=!vm.busy&&!lockedKind){selectKind(value)}.padding(vertical=10.dp),horizontalAlignment=Alignment.CenterHorizontally){Text(if(value==EntryKind.REFUND)"退款"else value.label(),color=if(kind==value)LedgerGreen else Muted,fontSize=16.sp,fontWeight=if(kind==value)FontWeight.Bold else FontWeight.Normal);Spacer(Modifier.height(4.dp));Box(Modifier.width(24.dp).height(2.dp).background(if(kind==value)LedgerGreen else Color.Transparent))}}
             TextButton(enabled=!vm.busy,onClick=onBack,modifier=Modifier.width(44.dp)){Text("×",fontSize=27.sp,color=Muted)}
         }},bottomBar={Column(Modifier.fillMaxWidth().background(Panel).navigationBarsPadding()){
-            Text(error?:if(saved)"已保存，再记一笔"else "",Modifier.fillMaxWidth().height(22.dp).padding(horizontal=14.dp,vertical=3.dp),color=if(error!=null)ExpenseColor else LedgerGreen,fontSize=11.sp,maxLines=1)
+            Text(error?:if(saved)"已保存，再记一笔" else if(refunded>0 && old!=null) "编辑原额 · 已退 ${nativeMoney(refunded,old.currencyCode)} · 实付 ${nativeMoney(old.amountMinor-refunded,old.currencyCode)}" else "",Modifier.fillMaxWidth().height(22.dp).padding(horizontal=14.dp,vertical=3.dp),color=if(error!=null)ExpenseColor else LedgerGreen,fontSize=11.sp,maxLines=1)
             if(!linkedRefund&&(source?.currencyCode=="CRYPTO"||CurrencyUnits.isCrypto(currency)))Row(Modifier.fillMaxWidth().height(42.dp).horizontalScroll(rememberScrollState()).padding(horizontal=12.dp),horizontalArrangement=Arrangement.spacedBy(7.dp)){
                 listOf("USDT","BTC","LTC").forEach{code->FilterChip(currency==code,{if(!opening)selectCurrency(code)},{Text(code,fontSize=11.sp)})}
             }
